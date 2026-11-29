@@ -9,9 +9,9 @@ let
   cfg = config.services.sftcrd;
 in
 {
-  options.services.sftcrd = {
-    enable = lib.mkEnableOption "A configurable software-based smart card";
+  imports = [ (import ./common-options.nix withSystem) ];
 
+  options.services.sftcrd = {
     mode = lib.mkOption {
       type = lib.types.enum [
         "pcscd"
@@ -24,47 +24,6 @@ in
         - `"pcscd"`: Direct `pcscd` connection via `libsftcrd_ifd.so` over a Unix
           domain socket (does not require `vsmartcard-vpcd`).
         - `"vpcd"`: TCP connection via `services.vsmartcard-vpcd`.
-      '';
-    };
-
-    package = lib.mkOption {
-      type = lib.types.package;
-      default = withSystem pkgs.stdenv.hostPlatform.system (
-        sysContext: sysContext.config.packages.sftcrd
-      );
-      defaultText = lib.literalMD "packages.sftcrd from this flake";
-      description = ''
-        The package used by the sftcrd systemd service.
-      '';
-    };
-
-    ifdPackage = lib.mkOption {
-      type = lib.types.package;
-      default = withSystem pkgs.stdenv.hostPlatform.system (
-        sysContext: sysContext.config.packages.sftcrd-ifd
-      );
-      defaultText = lib.literalMD "packages.sftcrd-ifd from this flake";
-      description = ''
-        The `sftcrd-ifd` PC/SC-Lite [IFD Handler](https://pcsclite.apdu.fr/api/group__IFDHandler.html#details)
-        package loaded by `pcscd` when `mode = "pcscd"`.
-      '';
-    };
-
-    socket = lib.mkOption {
-      type = lib.types.str;
-      default = "/run/sftcrd/sftcrd.sock";
-      description = ''
-        Unix domain socket path used by `sftcrd pcscd` and `libsftcrd_ifd.so`
-        when `mode = "pcscd"`.
-      '';
-    };
-
-    atr = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      example = "3BFD1300008131FE158073C021C057597562694B657940";
-      description = ''
-        ATR presented to PC/SC clients, as a hex string.
       '';
     };
 
@@ -83,45 +42,6 @@ in
       description = ''
         Hostname or IP address sftcrd will listen on for connections from vpcd
         when `mode = "vpcd"`.
-      '';
-    };
-
-    log-level = lib.mkOption {
-      default = "info";
-      type = lib.types.enum [
-        "trace"
-        "debug"
-        "info"
-        "warn"
-        "error"
-      ];
-      description = "Set the log level";
-    };
-
-    config = lib.mkOption {
-      type = lib.types.nullOr lib.types.toml;
-      default = null;
-      description = ''
-        TOML configuration to initialize the card state.
-      '';
-      example = lib.literalExpression ''
-        {
-          serial = 12345;
-
-          piv.slots = {
-            "9a".key = "p256";
-            "9c" = {
-              key = '''
-                -----BEGIN PRIVATE KEY-----
-                MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgYMU8CVjfJeB+70ru
-                /NHmQO6CQSZFQmisQ79g//CB/4WhRANCAATHXXM5uR7Wo+zCW1bycqXoqy/9wRVQ
-                v75NJ4SWaIbfBJB1wobcA3M3qcIhRgtE3dxX3MX9yxFBcF7JQ6X/bLfI
-                -----END PRIVATE KEY-----
-              ''';
-              pin_policy = "never";
-            };
-          };
-        };
       '';
     };
   };

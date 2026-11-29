@@ -18,6 +18,12 @@ use crate::abi::{
 
 /// Default Unix domain socket path when neither `DEVICENAME` nor
 /// `SFTCRD_SOCKET` is provided.
+#[cfg(target_os = "macos")]
+pub const DEFAULT_SOCKET_PATH: &str = "/var/run/sftcrd/sftcrd.sock";
+
+/// Default Unix domain socket path when neither `DEVICENAME` nor
+/// `SFTCRD_SOCKET` is provided.
+#[cfg(not(target_os = "macos"))]
 pub const DEFAULT_SOCKET_PATH: &str = "/run/sftcrd/sftcrd.sock";
 
 /// Environment variable checked as a fallback when `DEVICENAME` is absent.
@@ -209,10 +215,17 @@ pub fn channels() -> &'static Mutex<HashMap<Dword, ChannelState>> {
 
 /// Resolve the `sftcrd` Unix socket path from `DEVICENAME`, `SFTCRD_SOCKET`,
 /// or [`DEFAULT_SOCKET_PATH`].
+///
+/// Device names starting with `usb:` (case-insensitive) are ignored because
+/// macOS `com.apple.ifdreader` passes a USB device identifier rather than a
+/// Unix socket path.
 pub fn resolve_socket_path(device_name: Option<&str>) -> PathBuf {
     if let Some(name) = device_name {
         let trimmed = name.trim();
-        if !trimmed.is_empty() {
+        let is_usb = trimmed
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("usb:"));
+        if !trimmed.is_empty() && !is_usb {
             let path = trimmed.strip_prefix("unix:").unwrap_or(trimmed);
             if !path.is_empty() {
                 return PathBuf::from(path);
@@ -238,5 +251,34 @@ fn map_error_code(code: ErrorCode) -> ResponseCode {
         ErrorCode::NotPowered | ErrorCode::InvalidRequest | ErrorCode::Internal => {
             IFD_COMMUNICATION_ERROR
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_socket_path_ignores_usb_device_name() {
+        let fallback = resolve_socket_path(None);
+        assert_eq!(
+            resolve_socket_path(Some("usb:05ac/8242:libusb-1.0:1")),
+            fallback
+        );
+        assert_eq!(
+            resolve_socket_path(Some("USB:05AC/8242:libusb-1.0:1")),
+            fallback
+        );
+        if std::env::var(SOCKET_ENV_VAR).is_err() {
+            assert_eq!(fallback, PathBuf::from(DEFAULT_SOCKET_PATH));
+        }
+        assert_eq!(
+            resolve_socket_path(Some("/tmp/custom.sock")),
+            PathBuf::from("/tmp/custom.sock")
+        );
+        assert_eq!(
+            resolve_socket_path(Some("unix:/tmp/custom.sock")),
+            PathBuf::from("/tmp/custom.sock")
+        );
     }
 }

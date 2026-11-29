@@ -26,6 +26,7 @@
       { withSystem, ... }:
       let
         nixosModule = import ./nix/module.nix withSystem;
+        darwinModule = import ./nix/darwin-module.nix withSystem;
       in
       {
 
@@ -42,6 +43,7 @@
 
         flake = {
           nixosModules.sftcrd = nixosModule;
+          darwinModules.sftcrd = darwinModule;
         };
 
         perSystem =

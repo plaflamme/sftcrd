@@ -14,6 +14,11 @@ use tracing::{info, warn};
 use crate::{CardChannels, PgpApplet, PivApplet, TransmitError};
 
 /// Default Unix domain socket path for `sftcrd pcscd`.
+#[cfg(target_os = "macos")]
+pub const DEFAULT_SOCKET_PATH: &str = "/var/run/sftcrd/sftcrd.sock";
+
+/// Default Unix domain socket path for `sftcrd pcscd`.
+#[cfg(not(target_os = "macos"))]
 pub const DEFAULT_SOCKET_PATH: &str = "/run/sftcrd/sftcrd.sock";
 
 /// First file descriptor passed by systemd socket activation (`SD_LISTEN_FDS_START`).
@@ -172,6 +177,12 @@ fn bind_unix_socket(path: &Path) -> io::Result<UnixListener> {
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
+    }
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
 
     UnixListener::bind(path)
@@ -338,5 +349,21 @@ mod tests {
 
         drop(active_listener);
         let _ = std::fs::remove_file(&sock_path);
+    }
+
+    #[test]
+    fn bind_unix_socket_creates_missing_parent_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "sftcrd-test-missing-parent-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sock_path = dir.join("nested").join("sftcrd.sock");
+
+        let listener = bind_unix_socket(&sock_path).expect("bind with missing parent directory");
+        assert!(sock_path.exists());
+
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
