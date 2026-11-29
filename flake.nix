@@ -18,10 +18,14 @@
       inputs.rust-overlay.follows = "rust-overlay";
     };
     keyroost.url = "github:framefilter/keyroost/v0.16.0";
+    nix-darwin = {
+      url = "github:nix-darwin/nix-darwin/master";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
-    inputs@{ flake-parts, keyroost, ... }:
+    inputs@{ flake-parts, keyroost, nix-darwin, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } (
       { withSystem, ... }:
       let
@@ -94,7 +98,12 @@
             checks =
               let
                 ctx = inputs // {
-                  inherit nixosModule keyroostctl;
+                  inherit
+                    nixosModule
+                    darwinModule
+                    nix-darwin
+                    keyroostctl
+                    ;
                 };
               in
               { } // (import ./nix/checks ctx) // (removeAttrs config.packages [ "default" ]);

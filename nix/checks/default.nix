@@ -1,6 +1,8 @@
 {
   pkgs,
   nixosModule,
+  darwinModule,
+  nix-darwin,
   keyroostctl,
   system,
   ...
@@ -83,4 +85,9 @@ pkgs.lib.optionalAttrs (system == "x86_64-linux") (
     pkgs.yubico-piv-tool
     pkgs.gnupg
   ]
+)
+// pkgs.lib.optionalAttrs (system == "aarch64-darwin") (
+  import ./darwin.nix {
+    inherit darwinModule nix-darwin;
+  }
 )
