@@ -62,6 +62,7 @@
             eval = pkgs.lib.evalModules {
               modules = [
                 nixosModule
+                darwinModule
                 { _module.check = false; }
               ];
             };

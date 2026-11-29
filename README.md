@@ -3,7 +3,7 @@
 [![check](https://github.com/plaflamme/sftcrd/actions/workflows/check.yaml/badge.svg)](https://github.com/plaflamme/sftcrd/actions/workflows/check.yaml)
 [![rustdoc](https://img.shields.io/badge/docs-rustdoc-blue)](https://plaflamme.github.io/sftcrd/rustdoc/index.html)
 
-`sftcrd` (*soft card*) is a pure-Rust software implementation of a [Smart Card](https://en.wikipedia.org/wiki/Smart_card) designed to make testing software that relies on smart cards easier. It connects directly to `pcscd` via a custom PC/SC-Lite [IFD Handler](https://pcsclite.apdu.fr/api/group__IFDHandler.html#details) (`libsftcrd_ifd.so`) over a Unix domain socket, or via the [VSmartCard](https://github.com/frankmorgner/vsmartcard) (`vpcd`) TCP protocol, and can run either as a NixOS service or as a standalone binary.
+`sftcrd` (*soft card*) is a pure-Rust software implementation of a [Smart Card](https://en.wikipedia.org/wiki/Smart_card) designed to make testing software that relies on smart cards easier. It connects directly to `pcscd` (Linux) or SmartCardServices (macOS) via a custom PC/SC-Lite [IFD Handler](https://pcsclite.apdu.fr/api/group__IFDHandler.html#details) (`libsftcrd_ifd.so` / `libsftcrd_ifd.dylib`) over a Unix domain socket, or via the [VSmartCard](https://github.com/frankmorgner/vsmartcard) (`vpcd`) TCP protocol on Linux, and can run as a NixOS service, a nix-darwin service, or a standalone binary.
 
 > [!WARNING]
 > This project makes no guarantees about the correctness of its cryptographic functionalities. Do not use this project for production or physical smart card deployments.
@@ -23,9 +23,9 @@
   - NIST ECC (`P-256`, `P-384`, `P-521`)
   - `Ed25519` and `X25519`
 - **Multiple PC/SC Transports**:
-  - **Direct `pcscd` (`pcscd`, default)**: Custom PC/SC-Lite IFD Handler v3 shared library (`libsftcrd_ifd.so`) communicating with `sftcrd pcscd` over a Unix domain socket (with systemd socket activation support and no `vsmartcard-vpcd` dependency)
-  - **VSmartCard (`vpcd`)**: TCP listener (`sftcrd vpcd`) compatible with `vsmartcard-vpcd`
-- **Declarative Initial State**: Pre-populate keys, certificates, PINs, serial number, and policies from a TOML file or NixOS configuration.
+  - **Direct `pcscd` (`pcscd`, default)**: Custom PC/SC-Lite IFD Handler v3 shared library (`libsftcrd_ifd.so` on Linux, `libsftcrd_ifd.dylib` on macOS) communicating with `sftcrd pcscd` over a Unix domain socket (with systemd socket activation support on Linux and no `vsmartcard-vpcd` dependency)
+  - **VSmartCard (`vpcd`)**: TCP listener (`sftcrd vpcd`) compatible with `vsmartcard-vpcd` (Linux / NixOS only)
+- **Declarative Initial State**: Pre-populate keys, certificates, PINs, serial number, and policies from a TOML file, NixOS configuration, or nix-darwin configuration.
 
 > [!NOTE]
 > Card state is held **in memory for the lifetime of the `sftcrd` process** and persists across PC/SC and `vpcd` client reconnections. Restarting `sftcrd` re-initializes the card from the `--config` file (or factory defaults).
@@ -91,7 +91,7 @@ Enable `services.sftcrd` in your NixOS configuration. By default (`mode = "pcscd
 
 To use the VSmartCard TCP transport instead, set `services.sftcrd.mode = "vpcd";` (which enables `services.vsmartcard-vpcd` and configures `sftcrd vpcd`).
 
-Refer to the [NixOS module options](https://plaflamme.github.io/sftcrd/options.html) and the [configuration reference](https://plaflamme.github.io/sftcrd/config.html) for all available settings.
+Refer to the [NixOS / nix-darwin module options](https://plaflamme.github.io/sftcrd/options.html) and the [configuration reference](https://plaflamme.github.io/sftcrd/config.html) for all available settings.
 
 Once `sftcrd` is running, interact with it through PC/SC:
 
@@ -121,6 +121,59 @@ PIN tries left: 5
 $ gpg --card-status
 ```
 
+### nix-darwin Module (macOS)
+
+Enable `services.sftcrd` in your [nix-darwin](https://github.com/nix-darwin/nix-darwin) configuration by importing `sftcrd.darwinModules.sftcrd`. The module installs `ifd-sftcrd.bundle` (to `services.sftcrd.bundlePath`, default `/usr/local/libexec/SmartCardServices/drivers/ifd-sftcrd.bundle`) and runs `sftcrd pcscd` as a `launchd` daemon listening on `/var/run/sftcrd/sftcrd.sock`:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nix-darwin = {
+      url = "github:nix-darwin/nix-darwin/master";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    sftcrd.url = "github:plaflamme/sftcrd";
+  };
+  outputs = { nix-darwin, sftcrd, ... }: {
+    darwinConfigurations.my-mac = nix-darwin.lib.darwinSystem {
+      system = "aarch64-darwin";
+      modules = [
+        sftcrd.darwinModules.sftcrd
+        {
+          services.sftcrd = {
+            enable = true;
+
+            # Tether the IFD bundle to an attached USB device (see note below)
+            usbDevices = [
+              {
+                vendorId = "0x05AC";
+                productId = "0x8242";
+              }
+            ];
+
+            # Optionally configure the card's initial state
+            config = {
+              serial = 12345;
+              piv.slots."9a".key = "p256";
+              pgp = {
+                name = "Doe<<Jane";
+                slots.sign.key = "ed25519";
+              };
+            };
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+> [!NOTE]
+> **macOS SmartCardServices caveat:** macOS `com.apple.ifdreader` only loads IFD bundles whose `Info.plist` matches an attached USB device's vendor ID and product ID (`ifdVendorID` / `ifdProductID`). Run `system_profiler SPUSBDataType` to find the Vendor ID and Product ID of an always-present USB device on your Mac and tether `services.sftcrd.usbDevices` to it.
+>
+> `vpcd` mode is Linux/NixOS-only; `darwinModules.sftcrd` always uses the direct IFD handler (`sftcrd pcscd`). See the [module options](https://plaflamme.github.io/sftcrd/options.html) for Darwin-specific settings (`usbDevices` and `bundlePath`).
+
 ### Standalone CLI
 
 `sftcrd` exposes two transport subcommands:
@@ -148,7 +201,7 @@ Available CLI options:
   - `-c, --config <PATH>`: Path to a TOML configuration file to initialize card state
   - `RUST_LOG`: Controls log verbosity via `tracing` (default: `info`, e.g. `RUST_LOG=trace` to inspect APDUs)
 - `sftcrd pcscd`:
-  - `--socket <PATH>`: Unix domain socket path to bind (default: `/run/sftcrd/sftcrd.sock`; ignored when systemd socket activation is active)
+  - `--socket <PATH>`: Unix domain socket path to bind (default: `/run/sftcrd/sftcrd.sock` on Linux, `/var/run/sftcrd/sftcrd.sock` on macOS; ignored when systemd socket activation is active)
 - `sftcrd vpcd`:
   - `--host <HOST>`: Host address to bind the TCP listener on (default: `127.0.0.1`)
   - `--port <PORT>`: TCP port to listen on for `vpcd` connections (default: `35963`)
@@ -179,7 +232,7 @@ nix build -L .#checks.x86_64-linux.vm-pgp-info
 
 ### Documentation
 
-Build the static documentation site (powered by `ndg`, including generated NixOS module options and `sftcrd config-reference`) locally:
+Build the static documentation site (powered by `ndg`, including generated NixOS and nix-darwin module options and `sftcrd config-reference`) locally:
 
 ```bash
 nix build -L .#docs
