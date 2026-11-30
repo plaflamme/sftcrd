@@ -106,19 +106,11 @@ let
                   ++ extraPackages;
                   text = ''
                     tail_pid=""
-                    workdir=$(mktemp -d)
                     cleanup() {
                       if [ -n "$tail_pid" ]; then
                         kill "$tail_pid" 2>/dev/null || true
                         wait "$tail_pid" 2>/dev/null || true
                       fi
-                      if command -v gpgconf >/dev/null 2>&1; then
-                        HOME="$workdir" gpgconf --kill all 2>/dev/null || true
-                      fi
-                      rm -rf "$workdir"
-                      rm -f /tmp/msg.txt /tmp/plain.bin /tmp/rsa.pem /tmp/rsa_pub.der \
-                        /tmp/ct.bin /tmp/dec.bin /tmp/sig_*.bin /tmp/auth_*.bin \
-                        /tmp/eph_*.pem /tmp/secret_*.bin /tmp/cert_*.pem
                     }
                     trap cleanup EXIT
 
@@ -142,14 +134,6 @@ let
                     info_plist="$bundle/Contents/Info.plist"
 
                     test -f "$plist"
-                    test -f "$info_plist"
-                    plutil -lint "$info_plist" >/dev/null
-                    test -f /etc/reader.conf
-
-                    # Always restart sftcrd and ifdreader with a fresh log so consecutive
-                    # tests never share in-memory card state (even when their plists match).
-                    sudo sh -c ': > /var/log/sftcrd.log'
-                    sudo launchctl kickstart -k system/org.nixos.sftcrd
                     sudo launchctl list org.nixos.sftcrd >/dev/null
 
                     for _ in $(seq 1 50); do
@@ -160,12 +144,14 @@ let
                     done
                     test -S "$sock"
 
-                    sudo launchctl kickstart -k system/com.apple.ifdreader 2>/dev/null \
-                      || sudo killall -SIGKILL com.apple.ifdreader 2>/dev/null \
-                      || true
+                    test -f "$info_plist"
+                    plutil -lint "$info_plist" >/dev/null
+                    test -f /etc/reader.conf
 
-                    tail -n +1 -f /var/log/sftcrd.log &
-                    tail_pid=$!
+                    if [ -f /var/log/sftcrd.log ]; then
+                      tail -n +1 -f /var/log/sftcrd.log &
+                      tail_pid=$!
+                    fi
 
                     ready=0
                     for _ in $(seq 1 30); do
@@ -181,10 +167,7 @@ let
                       exit 1
                     fi
 
-                    (
-                      cd "$workdir"
-                      HOME="$workdir" python3 ${testScript}
-                    )
+                    python3 ${testScript}
                   '';
                 }
               );
