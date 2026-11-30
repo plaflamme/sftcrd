@@ -17,7 +17,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
     };
-    keyroost.url = "github:framefilter/keyroost/v0.16.0";
+    keyroost = {
+      url = "github:framefilter/keyroost/v0.16.0";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     nix-darwin = {
       url = "github:nix-darwin/nix-darwin/master";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -48,6 +52,10 @@
         flake = {
           nixosModules.sftcrd = nixosModule;
           darwinModules.sftcrd = darwinModule;
+          darwinConfigurations = import ./nix/checks/darwin.nix {
+            inherit darwinModule nix-darwin;
+            lib = inputs.nixpkgs.lib;
+          };
         };
 
         perSystem =
@@ -56,7 +64,7 @@
             system,
             pkgs,
             ...
-          }@inputs:
+          }@psArgs:
           let
             keyroostctl = keyroost.packages.${system}.keyroostctl;
             eval = pkgs.lib.evalModules {
@@ -98,16 +106,30 @@
 
             checks =
               let
-                ctx = inputs // {
+                ctx = psArgs // {
                   inherit
                     nixosModule
                     darwinModule
                     nix-darwin
                     keyroostctl
                     ;
+                  self = inputs.self;
                 };
               in
               { } // (import ./nix/checks ctx) // (removeAttrs config.packages [ "default" ]);
+
+            apps = import ./nix/apps (
+              psArgs
+              // {
+                inherit
+                  nixosModule
+                  darwinModule
+                  nix-darwin
+                  keyroostctl
+                  ;
+                self = inputs.self;
+              }
+            );
 
             devShells.default = config.devShells.rust;
           };

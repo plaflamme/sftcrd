@@ -27,9 +27,6 @@ let
       ifdProtocolSupport = "0x00000001";
       ifdManufacturerString = "sftcrd";
       ifdProductString = "sftcrd virtual smart card";
-      ifdVendorID = map (d: d.vendorId) cfg.usbDevices;
-      ifdProductID = map (d: d.productId) cfg.usbDevices;
-      ifdFriendlyName = map (d: d.friendlyName) cfg.usbDevices;
     }
   );
 
@@ -43,46 +40,6 @@ in
   imports = [ (import ./common-options.nix withSystem) ];
 
   options.services.sftcrd = {
-    usbDevices = lib.mkOption {
-      type = lib.types.listOf (
-        lib.types.submodule {
-          options = {
-            vendorId = lib.mkOption {
-              type = lib.types.str;
-              example = "0x05AC";
-              description = ''
-                USB vendor ID (hex string, e.g. `"0x05AC"`) matched by macOS
-                SmartCardServices (`com.apple.ifdreader`) to load `ifd-sftcrd.bundle`.
-              '';
-            };
-
-            productId = lib.mkOption {
-              type = lib.types.str;
-              example = "0x8242";
-              description = ''
-                USB product ID (hex string, e.g. `"0x8242"`) matched by macOS
-                SmartCardServices (`com.apple.ifdreader`) to load `ifd-sftcrd.bundle`.
-              '';
-            };
-
-            friendlyName = lib.mkOption {
-              type = lib.types.str;
-              default = "sftcrd";
-              description = ''
-                Reader friendly name reported by SmartCardServices for this USB match.
-              '';
-            };
-          };
-        }
-      );
-      default = [ ];
-      description = ''
-        USB device identifiers listed in `ifd-sftcrd.bundle/Contents/Info.plist`
-        (`ifdVendorID`, `ifdProductID`, `ifdFriendlyName`) so macOS
-        `com.apple.ifdreader` attaches the `sftcrd` IFD handler.
-      '';
-    };
-
     bundlePath = lib.mkOption {
       type = lib.types.str;
       default = "/usr/local/libexec/SmartCardServices/drivers/ifd-sftcrd.bundle";
@@ -94,6 +51,13 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    environment.etc."reader.conf".text = ''
+      FRIENDLYNAME "sftcrd"
+      DEVICENAME   ${cfg.socket}
+      LIBPATH      ${cfg.bundlePath}
+      CHANNELID    1
+    '';
+
     launchd.daemons.sftcrd = {
       serviceConfig = {
         ProgramArguments = [
@@ -126,7 +90,7 @@ in
       mkdir -p ${lib.escapeShellArg (dirOf cfg.bundlePath)}
       rm -rf ${lib.escapeShellArg cfg.bundlePath}
       cp -RL ${ifdBundle} ${lib.escapeShellArg cfg.bundlePath}
-      killall -SIGKILL -m '.com.apple.ifdreader' 2>/dev/null || true
+      launchctl kickstart -k system/com.apple.ifdreader 2>/dev/null || killall -SIGKILL com.apple.ifdreader 2>/dev/null || true
     '';
   };
 }

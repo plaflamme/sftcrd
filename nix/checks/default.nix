@@ -1,13 +1,12 @@
 {
   pkgs,
   nixosModule,
-  darwinModule,
-  nix-darwin,
-  keyroostctl,
+  self,
   system,
   ...
-}:
+}@args:
 let
+  keyroostctl = args.keyroostctl;
   mkChecks =
     suite: extraPackages:
     builtins.listToAttrs (
@@ -86,8 +85,6 @@ pkgs.lib.optionalAttrs (system == "x86_64-linux") (
     pkgs.gnupg
   ]
 )
-// pkgs.lib.optionalAttrs (system == "aarch64-darwin") (
-  import ./darwin.nix {
-    inherit darwinModule nix-darwin;
-  }
-)
+// pkgs.lib.optionalAttrs (system == "aarch64-darwin") {
+  darwin-module = self.darwinConfigurations.e2e-piv-info.system;
+}
