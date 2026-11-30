@@ -58,6 +58,25 @@ def check_bundle_plist() -> None:
 
 
 def check_pcsc_tools(timeout_secs: float = 15.0) -> None:
+    # Test if /etc/reader.conf triggers com.apple.ifdreader on macOS
+    reader_conf = (
+        'FRIENDLYNAME "sftcrd"\n'
+        f'DEVICENAME   {SOCKET_PATH}\n'
+        f'LIBPATH      {BUNDLE_PATH / "Contents" / "MacOS" / "libsftcrd_ifd.dylib"}\n'
+        "CHANNELID    1\n"
+    )
+    subprocess.run(
+        ["sudo", "tee", "/etc/reader.conf"],
+        input=reader_conf,
+        text=True,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        ["sudo", "launchctl", "kickstart", "-k", "system/com.apple.ifdreader"],
+        check=False,
+    )
+
     sw_bin = Path("/run/current-system/sw/bin")
     keyroostctl = str(sw_bin / "keyroostctl")
     yubico_piv_tool = str(sw_bin / "yubico-piv-tool")
