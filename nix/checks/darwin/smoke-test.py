@@ -62,7 +62,7 @@ def check_pcsc_tools(timeout_secs: float = 15.0) -> None:
     reader_conf = (
         'FRIENDLYNAME "sftcrd"\n'
         f'DEVICENAME   {SOCKET_PATH}\n'
-        f'LIBPATH      {BUNDLE_PATH / "Contents" / "MacOS" / "libsftcrd_ifd.dylib"}\n'
+        f'LIBPATH      {BUNDLE_PATH}\n'
         "CHANNELID    1\n"
     )
     subprocess.run(
