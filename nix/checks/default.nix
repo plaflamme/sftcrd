@@ -86,5 +86,5 @@ pkgs.lib.optionalAttrs (system == "x86_64-linux") (
   ]
 )
 // pkgs.lib.optionalAttrs (system == "aarch64-darwin") {
-  darwin-module = self.darwinConfigurations.test-host.system;
+  darwin-module = self.darwinConfigurations.e2e-piv-info.system;
 }

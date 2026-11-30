@@ -20,6 +20,7 @@
     keyroost = {
       url = "github:framefilter/keyroost/v0.16.0";
       inputs.flake-parts.follows = "flake-parts";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
     nix-darwin = {
       url = "github:nix-darwin/nix-darwin/master";
@@ -51,12 +52,10 @@
         flake = {
           nixosModules.sftcrd = nixosModule;
           darwinModules.sftcrd = darwinModule;
-          darwinConfigurations.test-host = (
-            import ./nix/checks/darwin.nix {
-              inherit darwinModule nix-darwin;
-              keyroostctl = keyroost.packages.aarch64-darwin.keyroostctl;
-            }
-          ).config;
+          darwinConfigurations = import ./nix/checks/darwin.nix {
+            inherit darwinModule nix-darwin;
+            lib = inputs.nixpkgs.lib;
+          };
         };
 
         perSystem =

@@ -55,7 +55,7 @@
     host.fail("ADMIN_PIN=12345678 keyroostctl openpgp pin verify --admin --pin env:ADMIN_PIN")
 
     # Verify cardholder name and URL via gpg --card-status
-    host.succeed("mkdir -p /root/.gnupg && chmod 700 /root/.gnupg && echo disable-ccid > /root/.gnupg/scdaemon.conf")
+    host.succeed("mkdir -p $HOME/.gnupg && chmod 700 $HOME/.gnupg && echo disable-ccid > $HOME/.gnupg/scdaemon.conf")
     card_status = host.succeed("gpg --card-status")
     assert "Jane Doe" in card_status, f"Missing cardholder name in:\n{card_status}"
     assert "https://example.com/key.asc" in card_status, f"Missing URL in:\n{card_status}"

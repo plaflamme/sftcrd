@@ -1,18 +1,90 @@
 {
   pkgs,
   nix-darwin,
+  keyroostctl,
   self,
   system,
   ...
 }:
 let
   mkDarwinApps =
+    suite: extraPackages:
     builtins.listToAttrs (
       map
-        (name:
+        (
+          file:
           let
-            appName = pkgs.lib.strings.removeSuffix ".nix" name;
-            script = import ./darwin/${name} { inherit pkgs self system; };
+            testName = pkgs.lib.strings.removeSuffix ".nix" file;
+            appName = "e2e-${suite}-${testName}";
+            testDef = import ../checks/${suite}/${file};
+            testScript = pkgs.writeText "${appName}.py" ''
+              import subprocess
+
+              class Host:
+                  def execute(self, cmd: str) -> tuple[int, str]:
+                      res = subprocess.run(
+                          cmd,
+                          shell=True,
+                          stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE,
+                          text=True,
+                      )
+                      return (res.returncode, res.stdout)
+
+                  def succeed(self, cmd: str) -> str:
+                      res = subprocess.run(
+                          cmd,
+                          shell=True,
+                          stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE,
+                          text=True,
+                      )
+                      if res.returncode != 0:
+                          raise AssertionError(
+                              f"Command failed ({res.returncode}): {cmd}\n"
+                              f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+                          )
+                      return res.stdout
+
+                  def fail(self, cmd: str) -> str:
+                      res = subprocess.run(
+                          cmd,
+                          shell=True,
+                          stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE,
+                          text=True,
+                      )
+                      if res.returncode == 0:
+                          raise AssertionError(
+                              f"Command unexpectedly succeeded: {cmd}\n"
+                              f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+                          )
+                      return res.stdout
+
+              host = Host()
+
+              def keyroostctl(
+                  args,
+                  pin="123456",
+                  mgmt="010203040506070801020304050607080102030405060708",
+                  admin_pin="12345678",
+                  **kwargs,
+              ):
+                  env_parts = []
+                  if pin:
+                      env_parts.append(f"PIN={pin}")
+                  if mgmt:
+                      env_parts.append(f"MGMT={mgmt}")
+                  if admin_pin:
+                      env_parts.append(f"ADMIN_PIN={admin_pin}")
+                  for key, value in kwargs.items():
+                      env_parts.append(f"{key}={value}")
+                  env_str = " ".join(env_parts) + " " if env_parts else ""
+                  cmd = f"{env_str}keyroostctl {args}"
+                  return host.succeed(cmd)
+
+              ${testDef.testScript}
+            '';
           in
           {
             name = appName;
@@ -23,8 +95,13 @@ let
                   name = appName;
                   runtimeInputs = [
                     nix-darwin.packages.${system}.darwin-rebuild
+                    pkgs.python3
+                    pkgs.coreutils
+                    pkgs.diffutils
+                    pkgs.openssl
+                    keyroostctl
                   ]
-                  ++ (script.runtimeInputs or [ ]);
+                  ++ extraPackages;
                   text = ''
                     dump_log() {
                       if [ -f /var/log/sftcrd.log ]; then
@@ -34,7 +111,7 @@ let
                     }
                     trap dump_log ERR
 
-                    system="${self.darwinConfigurations.test-host.system}"
+                    system="${self.darwinConfigurations.${appName}.system}"
                     # Back up pre-existing /etc files managed by nix-darwin (e.g. modified by install-nix-action)
                     # so nix-darwin's activation checks do not abort on the ephemeral runner.
                     while IFS= read -r -d "" f; do
@@ -46,9 +123,7 @@ let
                     if [ -f /etc/profile ] && grep -q 'etc/profile.d/nix-daemon.sh' /etc/profile; then
                       sudo mv /etc/profile /etc/profile.before-nix-darwin
                     fi
-                    sudo --preserve-env=PATH "$(command -v darwin-rebuild)" switch --flake "${self}#test-host"
-
-                    export PATH="/run/current-system/sw/bin:$PATH"
+                    sudo --preserve-env=PATH "$(command -v darwin-rebuild)" switch --flake "${self}#${appName}"
 
                     plist="/Library/LaunchDaemons/org.nixos.sftcrd.plist"
                     sock="/var/run/sftcrd/sftcrd.sock"
@@ -91,14 +166,17 @@ let
                       exit 1
                     fi
 
-                    ${script.text}
+                    python3 ${testScript}
                   '';
                 }
               );
             };
           }
         )
-        (builtins.attrNames (builtins.readDir ./darwin))
+        (builtins.attrNames (builtins.readDir ../checks/${suite}))
     );
 in
-pkgs.lib.optionalAttrs (system == "aarch64-darwin") mkDarwinApps
+pkgs.lib.optionalAttrs (system == "aarch64-darwin") (
+  (mkDarwinApps "piv" [ pkgs.yubico-piv-tool ])
+  // (mkDarwinApps "pgp" [ pkgs.gnupg ])
+)

@@ -24,7 +24,7 @@
     assert len(sig.strip()) > 0
 
     # Check gpg --card-status interop
-    host.succeed("mkdir -p /root/.gnupg && chmod 700 /root/.gnupg && echo disable-ccid > /root/.gnupg/scdaemon.conf")
+    host.succeed("mkdir -p $HOME/.gnupg && chmod 700 $HOME/.gnupg && echo disable-ccid > $HOME/.gnupg/scdaemon.conf")
     card_status = host.succeed("gpg --card-status")
     host.succeed("gpgconf --kill scdaemon")
     normalized = card_status.replace(" ", "")
