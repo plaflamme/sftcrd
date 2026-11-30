@@ -100,11 +100,11 @@ def check_pcsc_tools(timeout_secs: float = 15.0) -> None:
             capture_output=True,
             text=True,
         )
-        codesign_out = subprocess.run(
+        plists_out = subprocess.run(
             [
-                "codesign",
-                "-dvvv",
-                str(BUNDLE_PATH / "Contents" / "MacOS" / "libsftcrd_ifd.dylib"),
+                "bash",
+                "-c",
+                "for p in /System/Library/LaunchDaemons/com.apple.ifdreader.plist /System/Library/LaunchDaemons/com.apple.usbsmartcardreaderd.plist; do echo === $p ===; plutil -p \"$p\" 2>&1 || true; done; echo === ifd-ccid Info.plist ===; head -n 45 /usr/libexec/SmartCardServices/drivers/ifd-ccid.bundle/Contents/Info.plist 2>&1 || true",
             ],
             capture_output=True,
             text=True,
@@ -112,7 +112,7 @@ def check_pcsc_tools(timeout_secs: float = 15.0) -> None:
         raise AssertionError(
             f"Timed out waiting for SmartCardServices reader:\n{last_err}\n"
             f"SPSmartCardsDataType:\n{sp.stdout}\n"
-            f"codesign:\n{codesign_out.stdout}\n{codesign_out.stderr}\n"
+            f"plists:\n{plists_out.stdout}\n"
             f"ifdreader logs:\n{ctk_log.stdout[-6000:]}\n{ctk_log.stderr}"
         )
 
