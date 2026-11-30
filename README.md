@@ -123,7 +123,7 @@ $ gpg --card-status
 
 ### nix-darwin Module (macOS)
 
-Enable `services.sftcrd` in your [nix-darwin](https://github.com/nix-darwin/nix-darwin) configuration by importing `sftcrd.darwinModules.sftcrd`. The module installs `ifd-sftcrd.bundle` (to `services.sftcrd.bundlePath`, default `/usr/local/libexec/SmartCardServices/drivers/ifd-sftcrd.bundle`) and runs `sftcrd pcscd` as a `launchd` daemon listening on `/var/run/sftcrd/sftcrd.sock`:
+Enable `services.sftcrd` in your [nix-darwin](https://github.com/nix-darwin/nix-darwin) configuration by importing `sftcrd.darwinModules.sftcrd`. The module installs `ifd-sftcrd.bundle` (to `services.sftcrd.bundlePath`, default `/usr/local/libexec/SmartCardServices/drivers/ifd-sftcrd.bundle`), configures `/etc/reader.conf` for macOS SmartCardServices (`com.apple.ifdreader`), and runs `sftcrd pcscd` as a `launchd` daemon listening on `/var/run/sftcrd/sftcrd.sock`:
 
 ```nix
 {
@@ -144,14 +144,6 @@ Enable `services.sftcrd` in your [nix-darwin](https://github.com/nix-darwin/nix-
           services.sftcrd = {
             enable = true;
 
-            # Tether the IFD bundle to an attached USB device (see note below)
-            usbDevices = [
-              {
-                vendorId = "0x05AC";
-                productId = "0x8242";
-              }
-            ];
-
             # Optionally configure the card's initial state
             config = {
               serial = 12345;
@@ -170,9 +162,7 @@ Enable `services.sftcrd` in your [nix-darwin](https://github.com/nix-darwin/nix-
 ```
 
 > [!NOTE]
-> **macOS SmartCardServices caveat:** macOS `com.apple.ifdreader` only loads IFD bundles whose `Info.plist` matches an attached USB device's vendor ID and product ID (`ifdVendorID` / `ifdProductID`). Run `system_profiler SPUSBDataType` to find the Vendor ID and Product ID of an always-present USB device on your Mac and tether `services.sftcrd.usbDevices` to it.
->
-> `vpcd` mode is Linux/NixOS-only; `darwinModules.sftcrd` always uses the direct IFD handler (`sftcrd pcscd`). See the [module options](https://plaflamme.github.io/sftcrd/options.html) for Darwin-specific settings (`usbDevices` and `bundlePath`).
+> `vpcd` mode is Linux/NixOS-only; `darwinModules.sftcrd` always uses the direct IFD handler (`sftcrd pcscd`) registered via `/etc/reader.conf`. See the [module options](https://plaflamme.github.io/sftcrd/options.html) for Darwin-specific settings (`bundlePath`).
 
 ### Standalone CLI
 

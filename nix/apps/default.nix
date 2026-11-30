@@ -143,14 +143,7 @@ let
 
                     test -f "$info_plist"
                     plutil -lint "$info_plist" >/dev/null
-
-                    sudo tee /etc/reader.conf >/dev/null <<EOF
-                    FRIENDLYNAME "sftcrd"
-                    DEVICENAME   $sock
-                    LIBPATH      $bundle
-                    CHANNELID    1
-                    EOF
-                    sudo launchctl kickstart -k system/com.apple.ifdreader || true
+                    test -f /etc/reader.conf
 
                     ready=0
                     for _ in $(seq 1 30); do
