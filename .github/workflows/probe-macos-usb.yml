@@ -1,0 +1,34 @@
+name: probe-macos-usb
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/probe-macos-usb.yml"
+  workflow_dispatch:
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        instance: [1, 2, 3]
+    runs-on: macos-latest
+    steps:
+      - name: OS and architecture
+        run: |
+          sw_vers
+          uname -m
+      - name: Probe USB devices via system_profiler
+        run: |
+          echo "=== SPUSBDataType ==="
+          system_profiler SPUSBDataType || true
+          echo "=== SPUSBHostDataType ==="
+          system_profiler SPUSBHostDataType || true
+          echo "=== SPSmartCardsDataType ==="
+          system_profiler SPSmartCardsDataType || true
+      - name: Probe USB devices via ioreg
+        run: |
+          echo "=== ioreg -p IOUSB ==="
+          ioreg -p IOUSB -l -w 0 || true
+          echo "=== ioreg -rc IOUSBHostDevice ==="
+          ioreg -rc IOUSBHostDevice -l -w 0 || true
