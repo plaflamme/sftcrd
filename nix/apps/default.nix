@@ -21,7 +21,7 @@ let
               import subprocess
 
               class Host:
-                  def execute(self, cmd: str) -> tuple[int, str]:
+                  def _run(self, cmd: str) -> subprocess.CompletedProcess[str]:
                       res = subprocess.run(
                           cmd,
                           shell=True,
@@ -29,16 +29,23 @@ let
                           stderr=subprocess.PIPE,
                           text=True,
                       )
+                      if res.stdout:
+                          for line in res.stdout.splitlines():
+                              print(f"host: | {line}", flush=True)
+                      if res.stderr:
+                          for line in res.stderr.splitlines():
+                              print(f"host: ! {line}", flush=True)
+                      return res
+
+                  def execute(self, cmd: str) -> tuple[int, str]:
+                      print(f"host: running command: {cmd}", flush=True)
+                      res = self._run(cmd)
+                      print(f"host: exit status {res.returncode}", flush=True)
                       return (res.returncode, res.stdout)
 
                   def succeed(self, cmd: str) -> str:
-                      res = subprocess.run(
-                          cmd,
-                          shell=True,
-                          stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE,
-                          text=True,
-                      )
+                      print(f"host: must succeed: {cmd}", flush=True)
+                      res = self._run(cmd)
                       if res.returncode != 0:
                           raise AssertionError(
                               f"Command failed ({res.returncode}): {cmd}\n"
@@ -47,13 +54,8 @@ let
                       return res.stdout
 
                   def fail(self, cmd: str) -> str:
-                      res = subprocess.run(
-                          cmd,
-                          shell=True,
-                          stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE,
-                          text=True,
-                      )
+                      print(f"host: must fail: {cmd}", flush=True)
+                      res = self._run(cmd)
                       if res.returncode == 0:
                           raise AssertionError(
                               f"Command unexpectedly succeeded: {cmd}\n"
@@ -103,13 +105,14 @@ let
                   ]
                   ++ extraPackages;
                   text = ''
-                    dump_log() {
-                      if [ -f /var/log/sftcrd.log ]; then
-                        echo "--- /var/log/sftcrd.log ---" >&2
-                        cat /var/log/sftcrd.log >&2
+                    tail_pid=""
+                    cleanup() {
+                      if [ -n "$tail_pid" ]; then
+                        kill "$tail_pid" 2>/dev/null || true
+                        wait "$tail_pid" 2>/dev/null || true
                       fi
                     }
-                    trap dump_log ERR
+                    trap cleanup EXIT
 
                     system="${self.darwinConfigurations.${appName}.system}"
                     # Back up pre-existing /etc files managed by nix-darwin (e.g. modified by install-nix-action)
@@ -144,6 +147,11 @@ let
                     test -f "$info_plist"
                     plutil -lint "$info_plist" >/dev/null
                     test -f /etc/reader.conf
+
+                    if [ -f /var/log/sftcrd.log ]; then
+                      tail -n +1 -f /var/log/sftcrd.log &
+                      tail_pid=$!
+                    fi
 
                     ready=0
                     for _ in $(seq 1 30); do
