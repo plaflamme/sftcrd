@@ -144,8 +144,14 @@ def check_pcsc_tools(timeout_secs: float = 15.0) -> None:
         f"keyroostctl openpgp info failed ({res.returncode}):\n"
         f"stdout: {res.stdout}\nstderr: {res.stderr}"
     )
-    assert "Test<<User" in res.stdout, f"Expected Test<<User in openpgp info:\n{res.stdout}"
-    print("OK: keyroostctl openpgp info -> Test<<User")
+    pgp_info = json.loads(res.stdout)
+    assert pgp_info.get("serial") == "00003039", (
+        f"Expected serial 00003039 in openpgp info:\n{res.stdout}"
+    )
+    assert pgp_info.get("key_present_sig") is True, (
+        f"Expected key_present_sig=true in openpgp info:\n{res.stdout}"
+    )
+    print(f"OK: keyroostctl openpgp info -> serial={pgp_info.get('serial')}, sig_algo={pgp_info.get('sig_algo')}")
 
     res = subprocess.run(
         [yubico_piv_tool, "-r", "sftcrd", "-a", "status"],
