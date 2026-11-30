@@ -220,6 +220,13 @@ nix build -L .#checks.x86_64-linux.vm-piv-info
 nix build -L .#checks.x86_64-linux.vm-pgp-info
 ```
 
+### macOS Integration Tests (CI Only)
+
+On `aarch64-darwin`, the flake exposes `e2e-*` apps (`nix/apps/`) that run the `piv` and `pgp` integration test suites against macOS SmartCardServices.
+
+> [!CAUTION]
+> **Do not run `nix run .#e2e-*` on your own macOS machine.** These apps are designed exclusively for ephemeral CI runners: they move existing `/etc` files aside (`*.before-nix-darwin`) and run `sudo darwin-rebuild switch` directly on the host, which will overwrite your `nix-darwin` configuration, `/etc/reader.conf`, and `launchd` services.
+
 ### Documentation
 
 Build the static documentation site (powered by `ndg`, including generated NixOS and nix-darwin module options and `sftcrd config-reference`) locally:
