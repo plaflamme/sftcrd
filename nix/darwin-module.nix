@@ -126,7 +126,7 @@ in
       mkdir -p ${lib.escapeShellArg (dirOf cfg.bundlePath)}
       rm -rf ${lib.escapeShellArg cfg.bundlePath}
       cp -RL ${ifdBundle} ${lib.escapeShellArg cfg.bundlePath}
-      killall -SIGKILL -m '.com.apple.ifdreader' 2>/dev/null || true
+      launchctl kickstart -k system/com.apple.ifdreader 2>/dev/null || killall -SIGKILL com.apple.ifdreader 2>/dev/null || true
     '';
   };
 }
