@@ -86,5 +86,14 @@ pkgs.lib.optionalAttrs (system == "x86_64-linux") (
   ]
 )
 // pkgs.lib.optionalAttrs (system == "aarch64-darwin") {
-  darwin-module = self.darwinConfigurations.e2e-piv-info.system;
+  darwin-module = pkgs.linkFarm "darwin-e2e-systems" (
+    (pkgs.lib.mapAttrsToList (name: cfg: {
+      name = "system-${name}";
+      path = cfg.system;
+    }) self.darwinConfigurations)
+    ++ (pkgs.lib.mapAttrsToList (name: app: {
+      name = "app-${name}";
+      path = app.program;
+    }) (self.apps.aarch64-darwin or { }))
+  );
 }
