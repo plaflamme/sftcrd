@@ -2,6 +2,7 @@
 """Live smoke test for the activated nix-darwin sftcrd service and IFD bundle."""
 
 import ctypes
+import json
 import os
 import stat
 import subprocess
@@ -146,8 +147,8 @@ def check_ifd_dylib() -> None:
         assert resp.endswith(b"\x90\x00"), f"PIV SELECT failed: {resp.hex()}"
         print(f"OK: PIV SELECT -> {resp.hex()}")
 
-        # Yubico GET SERIAL: 00 F8 00 00 -> expected 12345 (0x00003039) + 90 00
-        get_serial = bytes.fromhex("00 F8 00 00")
+        # Yubico GET SERIAL: 00 F8 00 00 00 (Le=0) -> expected 12345 (0x00003039) + 90 00
+        get_serial = bytes.fromhex("00 F8 00 00 00")
         resp = transmit(get_serial)
         expected = bytes.fromhex("00 00 30 39 90 00")
         assert resp == expected, f"GET SERIAL returned {resp.hex()}, expected {expected.hex()}"
@@ -158,12 +159,71 @@ def check_ifd_dylib() -> None:
         print("OK: IFDHCloseChannel succeeded")
 
 
+def check_pcsc_tools(timeout_secs: float = 15.0) -> None:
+    sw_bin = Path("/run/current-system/sw/bin")
+    keyroostctl = str(sw_bin / "keyroostctl")
+    yubico_piv_tool = str(sw_bin / "yubico-piv-tool")
+
+    deadline = time.monotonic() + timeout_secs
+    last_err = ""
+    while time.monotonic() < deadline:
+        res = subprocess.run(
+            [keyroostctl, "piv", "info", "--json"],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            piv_info = json.loads(res.stdout)
+            assert str(piv_info.get("serial")) == "12345", (
+                f"Expected serial 12345 in keyroostctl piv info, got: {piv_info}"
+            )
+            print(f"OK: keyroostctl piv info -> serial={piv_info.get('serial')}")
+            break
+        last_err = f"rc={res.returncode}\nstdout={res.stdout}\nstderr={res.stderr}"
+        time.sleep(0.5)
+    else:
+        sp = subprocess.run(
+            ["system_profiler", "SPSmartCardsDataType"],
+            capture_output=True,
+            text=True,
+        )
+        raise AssertionError(
+            f"Timed out waiting for SmartCardServices reader:\n{last_err}\n"
+            f"SPSmartCardsDataType:\n{sp.stdout}"
+        )
+
+    res = subprocess.run(
+        [keyroostctl, "openpgp", "info", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, (
+        f"keyroostctl openpgp info failed ({res.returncode}):\n"
+        f"stdout: {res.stdout}\nstderr: {res.stderr}"
+    )
+    assert "Test<<User" in res.stdout, f"Expected Test<<User in openpgp info:\n{res.stdout}"
+    print("OK: keyroostctl openpgp info -> Test<<User")
+
+    res = subprocess.run(
+        [yubico_piv_tool, "-r", "sftcrd", "-a", "status"],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, (
+        f"yubico-piv-tool status failed ({res.returncode}):\n"
+        f"stdout: {res.stdout}\nstderr: {res.stderr}"
+    )
+    assert "12345" in res.stdout, f"Expected serial 12345 in yubico-piv-tool status:\n{res.stdout}"
+    print("OK: yubico-piv-tool -r sftcrd -a status -> 12345")
+
+
 def main() -> int:
     try:
         check_launchd()
         wait_for_socket()
         check_bundle_plist()
         check_ifd_dylib()
+        check_pcsc_tools()
     except Exception:
         log_path = Path("/var/log/sftcrd.log")
         if log_path.exists():

@@ -88,6 +88,6 @@ pkgs.lib.optionalAttrs (system == "x86_64-linux") (
 )
 // pkgs.lib.optionalAttrs (system == "aarch64-darwin") (
   import ./darwin.nix {
-    inherit darwinModule nix-darwin;
+    inherit darwinModule nix-darwin keyroostctl;
   }
 )
