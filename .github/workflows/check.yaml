@@ -58,27 +58,15 @@ jobs:
               "aarch64-linux": "ubuntu-26.04-arm",
               "aarch64-darwin": "macos-latest"
             } as $runners |
-            (
-              (.checks | to_entries | map(
-                .key as $sys |
-                $runners[$sys] as $runner |
-                .value | keys | map(select(startswith("e2e-")) | {
-                  system: $sys,
-                  check: .,
-                  cmd: ("nix build -L .#checks." + $sys + "." + .),
-                  "runs-on": $runner
-                })
-              )) +
-              (.apps // {} | to_entries | map(
-                .key as $sys |
-                $runners[$sys] as $runner |
-                .value | keys | map(select(startswith("e2e-")) | {
-                  system: $sys,
-                  check: .,
-                  cmd: ("nix run -L .#" + .),
-                  "runs-on": $runner
-                })
-              ))
+            .checks | to_entries | map(
+              .key as $sys |
+              $runners[$sys] as $runner |
+              .value | keys | map(select(startswith("e2e-")) | {
+                system: $sys,
+                check: .,
+                cmd: ("nix build -L .#checks." + $sys + "." + .),
+                "runs-on": $runner
+              })
             ) | flatten
           ')"
           echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
@@ -105,6 +93,36 @@ jobs:
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
       - run: ${{ matrix.cmd }}
 
+  e2e-darwin:
+    needs:
+      - build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - uses: cachix/cachix-action@v17
+        with:
+          name: sftcrd
+          authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+      - name: Run Darwin e2e apps
+        run: |
+          set -Eeuo pipefail
+          apps=$(nix flake show --json | jq -r '.apps["aarch64-darwin"] | keys | map(select(startswith("e2e-"))) | .[]')
+          failed=0
+          for app in $apps; do
+            echo "::group::$app"
+            if ! nix run -L ".#$app"; then
+              echo "::error::$app failed"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
   # aggregate the result of all matrix jobs to allow branch protection to point at a specific job
   checks-status:
     if: always()
@@ -113,5 +131,6 @@ jobs:
       - build
       - e2e-matrix
       - e2e
+      - e2e-darwin
     steps:
     - run: ${{!contains(needs.*.result, 'failure')}}
