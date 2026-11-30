@@ -87,20 +87,28 @@ def check_pcsc_tools(timeout_secs: float = 15.0) -> None:
         )
         ctk_log = subprocess.run(
             [
+                "sudo",
                 "log",
                 "show",
+                "--info",
                 "--predicate",
-                'subsystem == "com.apple.CryptoTokenKit" OR process == "com.apple.ifdreader"',
+                'process CONTAINS[c] "ifd" OR process CONTAINS[c] "ctk" OR subsystem CONTAINS[c] "CryptoTokenKit"',
                 "--last",
                 "2m",
             ],
             capture_output=True,
             text=True,
         )
+        ps_out = subprocess.run(
+            ["bash", "-c", "ps aux | grep -iE 'ifd|ctk|smartcard' || true; sudo launchctl list | grep -iE 'ifd|ctk|smartcard' || true"],
+            capture_output=True,
+            text=True,
+        )
         raise AssertionError(
             f"Timed out waiting for SmartCardServices reader:\n{last_err}\n"
             f"SPSmartCardsDataType:\n{sp.stdout}\n"
-            f"CryptoTokenKit/ifdreader logs:\n{ctk_log.stdout}\n{ctk_log.stderr}"
+            f"Processes/Launchd:\n{ps_out.stdout}\n"
+            f"CryptoTokenKit/ifdreader logs:\n{ctk_log.stdout[-4000:]}\n{ctk_log.stderr}"
         )
 
     res = subprocess.run(
