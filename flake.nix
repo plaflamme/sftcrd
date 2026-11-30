@@ -17,7 +17,10 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
     };
-    keyroost.url = "github:framefilter/keyroost/v0.16.0";
+    keyroost = {
+      url = "github:framefilter/keyroost/v0.16.0";
+      inputs.flake-parts.follows = "flake-parts";
+    };
     nix-darwin = {
       url = "github:nix-darwin/nix-darwin/master";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -48,6 +51,12 @@
         flake = {
           nixosModules.sftcrd = nixosModule;
           darwinModules.sftcrd = darwinModule;
+          darwinConfigurations.test-host = (
+            import ./nix/checks/darwin.nix {
+              inherit darwinModule nix-darwin;
+              keyroostctl = keyroost.packages.aarch64-darwin.keyroostctl;
+            }
+          ).config;
         };
 
         perSystem =
@@ -56,7 +65,7 @@
             system,
             pkgs,
             ...
-          }@inputs:
+          }@psArgs:
           let
             keyroostctl = keyroost.packages.${system}.keyroostctl;
             eval = pkgs.lib.evalModules {
@@ -98,16 +107,48 @@
 
             checks =
               let
-                ctx = inputs // {
+                ctx = psArgs // {
                   inherit
                     nixosModule
                     darwinModule
                     nix-darwin
                     keyroostctl
                     ;
+                  self = inputs.self;
                 };
               in
               { } // (import ./nix/checks ctx) // (removeAttrs config.packages [ "default" ]);
+
+            apps = pkgs.lib.optionalAttrs (system == "aarch64-darwin") {
+              e2e-darwin = {
+                type = "app";
+                program = pkgs.lib.getExe (
+                  pkgs.writeShellApplication {
+                    name = "e2e-darwin";
+                    runtimeInputs = [
+                      nix-darwin.packages.${system}.darwin-rebuild
+                      pkgs.python3
+                    ];
+                    text = ''
+                      system="${inputs.self.darwinConfigurations.test-host.system}"
+                      # Back up pre-existing /etc files managed by nix-darwin (e.g. modified by install-nix-action)
+                      # so nix-darwin's activation checks do not abort on the ephemeral runner.
+                      while IFS= read -r -d "" f; do
+                        rel="''${f#"$system/etc/"}"
+                        if [ -e "/etc/$rel" ] && [ "$(readlink "/etc/$rel" || true)" != "/etc/static/$rel" ]; then
+                          sudo mv "/etc/$rel" "/etc/$rel.before-nix-darwin"
+                        fi
+                      done < <(find -H "$system/etc" -type l -print0)
+                      if [ -f /etc/profile ] && grep -q 'etc/profile.d/nix-daemon.sh' /etc/profile; then
+                        sudo mv /etc/profile /etc/profile.before-nix-darwin
+                      fi
+                      sudo --preserve-env=PATH "$(command -v darwin-rebuild)" switch --flake "${inputs.self}#test-host"
+                      python3 ${./nix/checks/darwin/smoke-test.py}
+                    '';
+                  }
+                );
+              };
+            };
 
             devShells.default = config.devShells.rust;
           };

@@ -43,5 +43,6 @@ let
   };
 in
 {
+  config = darwinConfig;
   darwin-module = darwinConfig.system;
 }
