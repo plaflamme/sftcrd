@@ -2,7 +2,9 @@
 //! SET PIN RETRIES (0xFA), and RESET (0xFB) — the commands that mutate the
 //! 9B management key and the PIN/PUK retry counters.
 
+use crate::data::PivData;
 use crate::piv::MgmtAlg;
+use crate::slot::Slots;
 use crate::{Pin, PivApplet, Response};
 use cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 
@@ -260,6 +262,8 @@ impl PivApplet {
         self.mgmt = MgmtKeySlot::default();
         self.pin = Pin::default_pin(None);
         self.puk = Pin::default_puk(None);
+        self.data = PivData::default();
+        self.slots = Slots::default();
         iso7816::Status::Success.into()
     }
 }
@@ -400,5 +404,77 @@ pub(crate) mod tests {
         let r = applet.process(&ga_apdu(0x03, &ga_body(&[&[0x80, 0x00]])));
         assert_eq!(r.status(), iso7816::Status::Success);
         assert_eq!(r.data()[3], 8);
+    }
+
+    #[test]
+    fn reset_clears_data_and_slots_while_preserving_serial_and_attestation() {
+        let mut applet = PivApplet::new();
+        let serial_before = applet.serial;
+        let attestation_cert_before = applet.attestation.cert.clone();
+
+        mgmt_handshake(&mut applet);
+
+        // Generate a key in slot 9A.
+        let r = applet.process(&keyroost_piv::generate_key(
+            keyroost_piv::Slot::Authentication,
+            keyroost_piv::KeyAlg::EccP256.id(),
+            keyroost_piv::PinPolicy::Never,
+            keyroost_piv::TouchPolicy::Never,
+        ));
+        assert_eq!(r.status(), iso7816::Status::Success);
+        assert!(applet.slots[crate::piv::Slot::Authentication].key.is_some());
+
+        // Write slot 9A cert, CHUID, PIN-protected data, admin data, Iris Images,
+        // and application data objects (0x5FA19A, 0x5FA100).
+        let objects: &[([u8; 3], &[u8])] = &[
+            ([0x5F, 0xC1, 0x05], b"slot-9a-cert"),
+            ([0x5F, 0xC1, 0x02], b"chuid-data"),
+            ([0x5F, 0xC1, 0x09], b"pin-protected-data"),
+            ([0x5F, 0xFF, 0x00], b"admin-data"),
+            ([0x5F, 0xC1, 0x21], b"iris-sealing-key"),
+            ([0x5F, 0xA1, 0x9A], b"app-data-9a"),
+            ([0x5F, 0xA1, 0x00], b"app-data-00"),
+        ];
+        for (tag, payload) in objects {
+            let r = applet.process(&keyroost_piv::put_data(tag, payload));
+            assert_eq!(r.status(), iso7816::Status::Success);
+        }
+
+        // Block PIN & PUK and execute RESET (0xFB).
+        block_pin(&mut applet);
+        block_puk(&mut applet);
+        let r = applet.process(&[0x00, 0xFB, 0x00, 0x00]);
+        assert_eq!(r.status(), iso7816::Status::Success);
+
+        // Serial and attestation certificate are preserved.
+        assert_eq!(applet.serial, serial_before);
+        assert_eq!(applet.attestation.cert, attestation_cert_before);
+        let r = applet.process(&keyroost_piv::get_data(&[0x5F, 0xFF, 0x01]));
+        assert_eq!(r.status(), iso7816::Status::Success);
+
+        // Slot 9A key is cleared.
+        assert!(applet.slots[crate::piv::Slot::Authentication].key.is_none());
+        let r = applet.process(&keyroost_piv::get_metadata(0x9A));
+        assert_eq!(r.status(), iso7816::Status::KeyReferenceNotFound);
+
+        // Public data objects return 6A82 (NotFound).
+        for tag in [
+            [0x5F, 0xC1, 0x05],
+            [0x5F, 0xC1, 0x02],
+            [0x5F, 0xFF, 0x00],
+            [0x5F, 0xA1, 0x9A],
+            [0x5F, 0xA1, 0x00],
+        ] {
+            let r = applet.process(&keyroost_piv::get_data(&tag));
+            assert_eq!(r.status(), iso7816::Status::NotFound);
+        }
+
+        // Re-verify factory PIN and check PIN-protected objects return 6A82 (NotFound).
+        let r = applet.process(&keyroost_piv::verify_pin(b"123456").unwrap());
+        assert_eq!(r.status(), iso7816::Status::Success);
+        for tag in [[0x5F, 0xC1, 0x09], [0x5F, 0xC1, 0x21]] {
+            let r = applet.process(&keyroost_piv::get_data(&tag));
+            assert_eq!(r.status(), iso7816::Status::NotFound);
+        }
     }
 }
