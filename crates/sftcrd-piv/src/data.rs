@@ -15,6 +15,7 @@ use crate::{
     tlv::{DecodeValue, EncodeValue, tlv_struct},
 };
 use sftcrd_tlv::{Decode as _, Encode as _, EncodeError};
+use std::collections::BTreeMap;
 use x509_cert::der::{Decode, Encode};
 
 const OBJECT_CHUID: [u8; 3] = [0x5F, 0xC1, 0x02];
@@ -37,6 +38,9 @@ pub struct PivData {
     pin_protected: Option<Vec<u8>>,
     /// The Yubico admin object (`5F FF 00`), `None` at the factory.
     admin_data: Option<Vec<u8>>,
+    /// PIV application data objects (`5F A1 00`..=`5F A1 FF`), keyed by the
+    /// third byte, each stored opaquely as the value of its `53` template.
+    app_data: BTreeMap<u8, Vec<u8>>,
 }
 
 impl PivApplet {
@@ -103,6 +107,7 @@ impl PivApplet {
             Selector::AdminData => self.data.admin_data.clone(),
             Selector::Slot(slot) => self.slots[slot].cert.clone(),
             Selector::AttestationCert => self.attestation.cert.to_der().ok(),
+            Selector::AppData(id) => self.data.app_data.get(&id).cloned(),
         }
     }
 
@@ -126,6 +131,9 @@ impl PivApplet {
                         .map_err(|_| iso7816::Status::IncorrectDataParameter)?,
                 );
             }
+            Selector::AppData(id) => {
+                self.data.app_data.insert(id, Vec::from(value));
+            }
         }
         Ok(())
     }
@@ -138,6 +146,7 @@ enum Selector {
     AdminData,
     Slot(crate::piv::Slot),
     AttestationCert,
+    AppData(u8),
 }
 
 impl DecodeValue<'_> for Selector {
@@ -153,11 +162,11 @@ impl DecodeValue<'_> for Selector {
             }
         }
 
-        let Some(bytes) = bytes.first_chunk() else {
+        let Ok(bytes) = <[u8; 3]>::try_from(bytes) else {
             return Err(sftcrd_tlv::DecodeError::InvalidValue);
         };
 
-        match *bytes {
+        match bytes {
             OBJECT_CHUID => Ok(Self::Chuid),
             OBJECT_PIN_PROTECTED_DATA => Ok(Self::PinData),
             OBJECT_ADMIN_DATA => Ok(Self::AdminData),
@@ -165,6 +174,7 @@ impl DecodeValue<'_> for Selector {
             [0x5F, 0xC1, slot] if let Some(slot) = cert_slot_index(slot) => {
                 Ok(Selector::Slot(slot))
             }
+            [0x5F, 0xA1, id] => Ok(Selector::AppData(id)),
             _ => Err(sftcrd_tlv::DecodeError::InvalidValue),
         }
     }
@@ -192,6 +202,7 @@ impl EncodeValue for Selector {
             Selector::AdminData => OBJECT_ADMIN_DATA,
             Selector::Slot(slot) => [0x5F, 0xC1, cert_slot_index(*slot)],
             Selector::AttestationCert => ATTESTATION_OBJECT_TAG,
+            Selector::AppData(id) => [0x5F, 0xA1, *id],
         };
 
         buf.copy_from_slice(&value);
@@ -283,6 +294,93 @@ mod tests {
                 crate::piv::Slot::retired(1).expect("retired 1")
             ))
         );
+        assert_eq!(
+            Selector::decode_tlv(&[0x5F, 0xA1, 0x9A]),
+            Ok(Selector::AppData(0x9A))
+        );
+        assert_eq!(
+            Selector::decode_tlv(&[0x5F, 0xA1, 0x00]),
+            Ok(Selector::AppData(0x00))
+        );
+        assert_eq!(
+            Selector::decode_tlv(&[0x5F, 0xA1, 0xFF]),
+            Ok(Selector::AppData(0xFF))
+        );
+    }
+
+    #[test]
+    fn selector_decode_rejects_wrong_length() {
+        assert_eq!(
+            Selector::decode_bytes(&[0x5F, 0xA1]),
+            Err(sftcrd_tlv::DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            Selector::decode_bytes(&[0x5F, 0xA1, 0x9A, 0x00]),
+            Err(sftcrd_tlv::DecodeError::InvalidValue)
+        );
+        assert_eq!(
+            Selector::decode_bytes(&[0x5F, 0xC1, 0x05, 0x00]),
+            Err(sftcrd_tlv::DecodeError::InvalidValue)
+        );
+    }
+
+    /// Factory-fresh applet returns `6A82` (`NotFound`) without PIN for every
+    /// tag in `0x5FA100..=0x5FA1FF`.
+    #[test]
+    fn factory_applet_has_no_app_data() {
+        let mut applet = PivApplet::new();
+        for id in 0x00u8..=0xFF {
+            let tag = [0x5F, 0xA1, id];
+            let resp = applet.process(&get_data(&tag));
+            assert_eq!(resp.status(), Status::NotFound, "GET {tag:02X?}");
+        }
+    }
+
+    /// PUT DATA for `0x5FA1xx` requires an unlocked management session: locked
+    /// answers `6982`, unlocked answers `9000`.
+    #[test]
+    fn app_data_put_requires_management_session() {
+        let mut applet = PivApplet::new();
+        let tag = [0x5F, 0xA1, 0x9A];
+        let locked = applet.process(&put_data(&tag, &[0xDE, 0xAD, 0xBE, 0xEF]));
+        assert_eq!(locked.status(), Status::SecurityStatusNotSatisfied);
+
+        let (_step2, _challenge) = mgmt_handshake(&mut applet);
+        let unlocked = applet.process(&put_data(&tag, &[0xDE, 0xAD, 0xBE, 0xEF]));
+        assert_eq!(unlocked.status(), Status::Success);
+    }
+
+    /// PUT then GET round-trips arbitrary opaque payloads byte-identically for
+    /// slot-associated (`0x5FA19A`, `0x5FA19C`, `0x5FA19D`, `0x5FA19E`,
+    /// `0x5FA182..=0x5FA195`) and non-slot (`0x5FA100`, `0x5FA1FF`) tags
+    /// without requiring PIN verification on GET.
+    #[test]
+    fn app_data_put_get_round_trips() {
+        let mut applet = PivApplet::new();
+        let (_step2, _challenge) = mgmt_handshake(&mut applet);
+
+        let mut tags: Vec<[u8; 3]> = vec![
+            [0x5F, 0xA1, 0x00],
+            [0x5F, 0xA1, 0x9A],
+            [0x5F, 0xA1, 0x9C],
+            [0x5F, 0xA1, 0x9D],
+            [0x5F, 0xA1, 0x9E],
+            [0x5F, 0xA1, 0xFF],
+        ];
+        for slot in 0x82u8..=0x95 {
+            tags.push([0x5F, 0xA1, slot]);
+        }
+
+        for (i, tag) in tags.iter().enumerate() {
+            let payload: Vec<u8> = (0u8..32).map(|b| b.wrapping_add(i as u8)).collect();
+            let resp = applet.process(&put_data(tag, &payload));
+            assert_eq!(resp.status(), Status::Success, "PUT {tag:02X?}");
+
+            let resp = applet.process(&get_data(tag));
+            assert_eq!(resp.status(), Status::Success, "GET {tag:02X?}");
+            let inner = unwrap_data_object(resp.data()).expect("a well-formed 53 template");
+            assert_eq!(inner, payload.as_slice(), "round trip {tag:02X?}");
+        }
     }
 
     /// PUT then GET every object class — all 24 slot certificates plus the
