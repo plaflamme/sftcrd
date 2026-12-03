@@ -20,6 +20,7 @@ use x509_cert::der::{Decode, Encode};
 
 const OBJECT_CHUID: [u8; 3] = [0x5F, 0xC1, 0x02];
 const OBJECT_PIN_PROTECTED_DATA: [u8; 3] = [0x5F, 0xC1, 0x09];
+const OBJECT_IRIS_IMAGES: [u8; 3] = [0x5F, 0xC1, 0x21];
 const OBJECT_ADMIN_DATA: [u8; 3] = [0x5F, 0xFF, 0x00];
 
 /// The `F9` attestation certificate object tag (the Yubico PIV Attestation
@@ -27,15 +28,17 @@ const OBJECT_ADMIN_DATA: [u8; 3] = [0x5F, 0xFF, 0x00];
 const ATTESTATION_OBJECT_TAG: [u8; 3] = [0x5F, 0xFF, 0x01];
 
 /// The non-slot data objects: the CHUID (`5F C1 02`), the PIN-protected
-/// data object (`5F C1 09`) and the Yubico admin object (`5F FF 00`), each
-/// stored opaquely as the value of its `53` template, `None` until first
-/// written.
+/// data object (`5F C1 09`), the Cardholder Iris Images (`5F C1 21`), and
+/// the Yubico admin object (`5F FF 00`), each stored opaquely as the value
+/// of its `53` template, `None` until first written.
 #[derive(Default)]
 pub struct PivData {
     /// The CHUID (card holder unique identifier), `None` at the factory.
     chuid: Option<Vec<u8>>,
     /// The PIN-protected data object, `None` at the factory.
     pin_protected: Option<Vec<u8>>,
+    /// The Cardholder Iris Images object (`5F C1 21`), `None` at the factory.
+    iris_images: Option<Vec<u8>>,
     /// The Yubico admin object (`5F FF 00`), `None` at the factory.
     admin_data: Option<Vec<u8>>,
     /// PIV application data objects (`5F A1 00`..=`5F A1 FF`), keyed by the
@@ -58,6 +61,9 @@ impl PivApplet {
         let Ok(get_data) = GetDataRequest::decode_tlv(command.data()) else {
             return iso7816::Status::IncorrectDataParameter.into();
         };
+        if get_data.selector.requires_pin() && !self.pin.verified() {
+            return iso7816::Status::SecurityStatusNotSatisfied.into();
+        }
         match self.data_object_value(get_data.selector) {
             Some(value) => {
                 let response = GetDataResponse { data: &value }.encode_tlv();
@@ -104,6 +110,7 @@ impl PivApplet {
         match selector {
             Selector::Chuid => self.data.chuid.clone(),
             Selector::PinData => self.data.pin_protected.clone(),
+            Selector::IrisImages => self.data.iris_images.clone(),
             Selector::AdminData => self.data.admin_data.clone(),
             Selector::Slot(slot) => self.slots[slot].cert.clone(),
             Selector::AttestationCert => self.attestation.cert.to_der().ok(),
@@ -123,6 +130,7 @@ impl PivApplet {
         match selector {
             Selector::Chuid => self.data.chuid = Some(Vec::from(value)),
             Selector::PinData => self.data.pin_protected = Some(Vec::from(value)),
+            Selector::IrisImages => self.data.iris_images = Some(Vec::from(value)),
             Selector::AdminData => self.data.admin_data = Some(Vec::from(value)),
             Selector::Slot(slot) => self.slots[slot].cert = Some(Vec::from(value)),
             Selector::AttestationCert => {
@@ -143,10 +151,19 @@ impl PivApplet {
 enum Selector {
     Chuid,
     PinData,
+    IrisImages,
     AdminData,
     Slot(crate::piv::Slot),
     AttestationCert,
     AppData(u8),
+}
+
+impl Selector {
+    /// Whether reading this object via `GET DATA` requires a verified PIN in
+    /// the current session.
+    fn requires_pin(self) -> bool {
+        matches!(self, Self::PinData | Self::IrisImages)
+    }
 }
 
 impl DecodeValue<'_> for Selector {
@@ -169,6 +186,7 @@ impl DecodeValue<'_> for Selector {
         match bytes {
             OBJECT_CHUID => Ok(Self::Chuid),
             OBJECT_PIN_PROTECTED_DATA => Ok(Self::PinData),
+            OBJECT_IRIS_IMAGES => Ok(Self::IrisImages),
             OBJECT_ADMIN_DATA => Ok(Self::AdminData),
             ATTESTATION_OBJECT_TAG => Ok(Selector::AttestationCert),
             [0x5F, 0xC1, slot] if let Some(slot) = cert_slot_index(slot) => {
@@ -199,6 +217,7 @@ impl EncodeValue for Selector {
         let value = match self {
             Selector::Chuid => OBJECT_CHUID,
             Selector::PinData => OBJECT_PIN_PROTECTED_DATA,
+            Selector::IrisImages => OBJECT_IRIS_IMAGES,
             Selector::AdminData => OBJECT_ADMIN_DATA,
             Selector::Slot(slot) => [0x5F, 0xC1, cert_slot_index(*slot)],
             Selector::AttestationCert => ATTESTATION_OBJECT_TAG,
@@ -245,7 +264,10 @@ mod tests {
     use super::*;
     use crate::general_auth::tests::mgmt_handshake;
     use iso7816::Status;
-    use keyroost_piv::{CertInfo, encode_certificate, get_data, put_data, unwrap_data_object};
+    use keyroost_piv::{
+        CertInfo, KeyAlg, PinPolicy, Slot, TouchPolicy, encode_certificate, general_auth_sign,
+        generate_key, get_data, put_data, unwrap_data_object, verify_pin,
+    };
 
     /// The three-byte certificate-object tag of slot `index` — the inverse
     /// of [`cert_slot_index`], used to walk all 24 objects in the tests.
@@ -259,14 +281,15 @@ mod tests {
         }
     }
 
-    fn all_object_tags() -> [[u8; 3]; 27] {
-        let mut tags = [slot_cert_tag(0); 27];
+    fn all_object_tags() -> [[u8; 3]; 28] {
+        let mut tags = [slot_cert_tag(0); 28];
         for (i, tag) in tags[..24].iter_mut().enumerate() {
             *tag = slot_cert_tag(i);
         }
         tags[24] = OBJECT_CHUID;
         tags[25] = OBJECT_PIN_PROTECTED_DATA;
-        tags[26] = OBJECT_ADMIN_DATA;
+        tags[26] = OBJECT_IRIS_IMAGES;
+        tags[27] = OBJECT_ADMIN_DATA;
         tags
     }
 
@@ -305,6 +328,10 @@ mod tests {
         assert_eq!(
             Selector::decode_tlv(&[0x5F, 0xA1, 0xFF]),
             Ok(Selector::AppData(0xFF))
+        );
+        assert_eq!(
+            Selector::decode_tlv(&OBJECT_IRIS_IMAGES),
+            Ok(Selector::IrisImages)
         );
     }
 
@@ -384,12 +411,18 @@ mod tests {
     }
 
     /// PUT then GET every object class — all 24 slot certificates plus the
-    /// three non-slot objects — asserting the value reads back
+    /// four non-slot objects — asserting the value reads back
     /// byte-identical through the host's own builders and parser.
     #[test]
     fn put_get_round_trips_every_object_class() {
         let mut applet = PivApplet::new();
         let (_step2, _challenge) = mgmt_handshake(&mut applet);
+        assert_eq!(
+            applet
+                .process(&verify_pin(b"123456").expect("valid PIN"))
+                .status(),
+            Status::Success
+        );
         let value = [0xA5u8; 16];
         for tag in all_object_tags() {
             let resp = applet.process(&put_data(&tag, &value));
@@ -419,14 +452,31 @@ mod tests {
         assert_eq!(inner, cert.as_slice());
     }
 
-    /// The factory-fresh applet stores no object: every object tag answers
-    /// `6A82` until first written.
+    /// The factory-fresh applet stores no object: PIN-protected tags answer
+    /// `6982` until the PIN is verified, and every object tag answers `6A82`
+    /// once PIN-verified until first written.
     #[test]
     fn factory_applet_has_no_objects() {
         let mut applet = PivApplet::new();
         for tag in all_object_tags() {
+            let expected = if tag == OBJECT_PIN_PROTECTED_DATA || tag == OBJECT_IRIS_IMAGES {
+                Status::SecurityStatusNotSatisfied
+            } else {
+                Status::NotFound
+            };
             let resp = applet.process(&get_data(&tag));
-            assert_eq!(resp.status(), Status::NotFound, "GET {tag:02X?}");
+            assert_eq!(resp.status(), expected, "GET {tag:02X?} without PIN");
+        }
+
+        assert_eq!(
+            applet
+                .process(&verify_pin(b"123456").expect("valid PIN"))
+                .status(),
+            Status::Success
+        );
+        for tag in all_object_tags() {
+            let resp = applet.process(&get_data(&tag));
+            assert_eq!(resp.status(), Status::NotFound, "GET {tag:02X?} with PIN");
         }
     }
 
@@ -508,5 +558,140 @@ mod tests {
         let resp = applet.process(&put_data(&OBJECT_CHUID, &[0x01, 0x02]));
         assert_eq!(resp.data(), Vec::<u8>::new());
         assert_eq!(resp.status(), iso7816::Status::Success);
+    }
+
+    /// GET DATA on `0x5FC121` and `0x5FC109` returns `6982` when PIN is not
+    /// verified, both before and after writing a payload.
+    #[test]
+    fn pin_protected_objects_require_pin_when_unwritten_and_written() {
+        for tag in [OBJECT_IRIS_IMAGES, OBJECT_PIN_PROTECTED_DATA] {
+            let mut applet = PivApplet::new();
+            assert_eq!(
+                applet.process(&get_data(&tag)).status(),
+                Status::SecurityStatusNotSatisfied,
+                "unwritten GET {tag:02X?} without PIN"
+            );
+
+            let (_step2, _challenge) = mgmt_handshake(&mut applet);
+            let payload = [0x42u8; 24];
+            assert_eq!(
+                applet.process(&put_data(&tag, &payload)).status(),
+                Status::Success
+            );
+
+            assert_eq!(
+                applet.process(&get_data(&tag)).status(),
+                Status::SecurityStatusNotSatisfied,
+                "written GET {tag:02X?} without PIN"
+            );
+
+            assert_eq!(
+                applet
+                    .process(&verify_pin(b"123456").expect("valid PIN"))
+                    .status(),
+                Status::Success
+            );
+            let resp = applet.process(&get_data(&tag));
+            assert_eq!(resp.status(), Status::Success);
+            let inner = unwrap_data_object(resp.data()).expect("a well-formed 53 template");
+            assert_eq!(inner, payload.as_slice());
+        }
+    }
+
+    /// After VERIFY, GET DATA on `0x5FC121` returns `6A82` when unwritten
+    /// and returns the exact PUT DATA payload once written.
+    #[test]
+    fn iris_images_after_verify_not_found_then_round_trips() {
+        let mut applet = PivApplet::new();
+        assert_eq!(
+            applet
+                .process(&verify_pin(b"123456").expect("valid PIN"))
+                .status(),
+            Status::Success
+        );
+        assert_eq!(
+            applet.process(&get_data(&OBJECT_IRIS_IMAGES)).status(),
+            Status::NotFound
+        );
+
+        let (_step2, _challenge) = mgmt_handshake(&mut applet);
+        // C2SP piv-data sealing key BER-TLV: E1 22 C1 20 <32-byte key>
+        let mut payload = vec![0xE1, 0x22, 0xC1, 0x20];
+        payload.extend(0x10u8..0x30);
+        assert_eq!(
+            applet
+                .process(&put_data(&OBJECT_IRIS_IMAGES, &payload))
+                .status(),
+            Status::Success
+        );
+
+        let resp = applet.process(&get_data(&OBJECT_IRIS_IMAGES));
+        assert_eq!(resp.status(), Status::Success);
+        let inner = unwrap_data_object(resp.data()).expect("a well-formed 53 template");
+        assert_eq!(inner, payload.as_slice());
+    }
+
+    /// PUT DATA on `0x5FC121` requires an unlocked management session.
+    #[test]
+    fn iris_images_put_requires_management_session() {
+        let mut applet = PivApplet::new();
+        let locked = applet.process(&put_data(&OBJECT_IRIS_IMAGES, &[0xE1, 0x02, 0xC1, 0x00]));
+        assert_eq!(locked.status(), Status::SecurityStatusNotSatisfied);
+
+        let (_step2, _challenge) = mgmt_handshake(&mut applet);
+        let unlocked = applet.process(&put_data(&OBJECT_IRIS_IMAGES, &[0xE1, 0x02, 0xC1, 0x00]));
+        assert_eq!(unlocked.status(), Status::Success);
+    }
+
+    /// On a PIN-policy `always` slot (`9C`), `VERIFY -> GA(9C) -> GET DATA 0x5FC121`
+    /// succeeds, whereas `VERIFY -> GET DATA 0x5FC121 -> GA(9C)` consumes the
+    /// single-use `Always` latch and fails GA with `6982`.
+    #[test]
+    fn iris_images_pin_policy_always_ordering() {
+        let mut applet = PivApplet::new();
+        let (_step2, _challenge) = mgmt_handshake(&mut applet);
+        let gen_resp = applet.process(&generate_key(
+            Slot::Signature,
+            KeyAlg::EccP256.id(),
+            PinPolicy::Default,
+            TouchPolicy::Default,
+        ));
+        assert_eq!(gen_resp.status(), Status::Success);
+
+        let sealing_key = [0xABu8; 36];
+        assert_eq!(
+            applet
+                .process(&put_data(&OBJECT_IRIS_IMAGES, &sealing_key))
+                .status(),
+            Status::Success
+        );
+
+        let digest = [0x2Bu8; 32];
+
+        // Sequence 1: VERIFY -> GA(9C) -> GET DATA(0x5FC121) succeeds.
+        assert_eq!(
+            applet
+                .process(&verify_pin(b"123456").expect("valid PIN"))
+                .status(),
+            Status::Success
+        );
+        let sign_ok = applet.process(&general_auth_sign(KeyAlg::EccP256.id(), 0x9C, &digest));
+        assert_eq!(sign_ok.status(), Status::Success);
+        let read_ok = applet.process(&get_data(&OBJECT_IRIS_IMAGES));
+        assert_eq!(read_ok.status(), Status::Success);
+        let inner = unwrap_data_object(read_ok.data()).expect("a well-formed 53 template");
+        assert_eq!(inner, sealing_key.as_slice());
+
+        // Sequence 2: VERIFY -> GET DATA(0x5FC121) -> GA(9C) fails GA with 6982.
+        assert_eq!(
+            applet
+                .process(&verify_pin(b"123456").expect("valid PIN"))
+                .status(),
+            Status::Success
+        );
+        let read_first = applet.process(&get_data(&OBJECT_IRIS_IMAGES));
+        assert_eq!(read_first.status(), Status::Success);
+        let sign_fail = applet.process(&general_auth_sign(KeyAlg::EccP256.id(), 0x9C, &digest));
+        assert_eq!(sign_fail.status(), Status::SecurityStatusNotSatisfied);
     }
 }
