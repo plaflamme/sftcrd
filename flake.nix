@@ -94,6 +94,17 @@
                 RUSTDOCFLAGS = "-Z unstable-options --enable-index-page";
               }
             );
+            releasePackages = import ./nix/release.nix {
+              inherit (pkgs) lib;
+              inherit
+                pkgs
+                craneLib
+                src
+                sftcrd
+                ;
+              sftcrd-ifd = config.packages.sftcrd-ifd;
+              rustToolchain = config.rust-project.toolchain;
+            };
           in
           {
 
@@ -102,7 +113,8 @@
               docs = pkgs.callPackage ./nix/docs.nix {
                 inherit optionsDoc sftcrd rustdoc;
               };
-            };
+            }
+            // releasePackages;
 
             checks =
               let
@@ -131,7 +143,11 @@
               }
             );
 
-            devShells.default = config.devShells.rust;
+            devShells.default = config.devShells.rust.overrideAttrs (old: {
+              nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
+                pkgs.release-plz
+              ];
+            });
           };
       }
     );

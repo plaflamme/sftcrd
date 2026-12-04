@@ -234,3 +234,19 @@ Build the static documentation site (powered by `ndg`, including generated NixOS
 ```bash
 nix build -L .#docs
 ```
+
+## Releasing
+
+All workspace crates inherit their version from `[workspace.package].version` in `Cargo.toml`. Releases and changelog updates are managed with [`release-plz`](https://release-plz.dev/) (`release-plz.toml`, `git_only = true`), provided in `nix develop`.
+
+From a clean `main` branch inside `nix develop`:
+
+```bash
+# Update Cargo.toml, Cargo.lock, and CHANGELOG.md for the next release
+release-plz update
+
+# Or set an explicit version
+release-plz set-version sftcrd@<X.Y.Z>
+```
+
+Once the version bump commit is on `main`, pushing tag `v<X.Y.Z>` (or running `release-plz release --git-token "$GITHUB_TOKEN"`) triggers `.github/workflows/release.yml`, which builds the portable Linux and macOS tarballs, generates `SHA256SUMS`, extracts release notes from `CHANGELOG.md`, and publishes the GitHub Release.

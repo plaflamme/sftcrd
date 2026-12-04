@@ -1,0 +1,53 @@
+[workspace]
+git_only = true
+publish = false
+semver_check = false
+changelog_update = false
+git_tag_enable = false
+git_tag_name = "v{{ version }}"
+git_release_enable = false
+
+[[package]]
+name = "sftcrd"
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+changelog_include = [
+  "sftcrd-apdu",
+  "sftcrd-ifd",
+  "sftcrd-ifd-proto",
+  "sftcrd-key",
+  "sftcrd-pgp",
+  "sftcrd-piv",
+  "sftcrd-tlv",
+]
+git_tag_enable = true
+git_release_enable = false
+version_group = "sftcrd"
+
+[[package]]
+name = "sftcrd-apdu"
+version_group = "sftcrd"
+
+[[package]]
+name = "sftcrd-ifd"
+version_group = "sftcrd"
+
+[[package]]
+name = "sftcrd-ifd-proto"
+version_group = "sftcrd"
+
+[[package]]
+name = "sftcrd-key"
+version_group = "sftcrd"
+
+[[package]]
+name = "sftcrd-pgp"
+version_group = "sftcrd"
+
+[[package]]
+name = "sftcrd-piv"
+version_group = "sftcrd"
+
+[[package]]
+name = "sftcrd-tlv"
+version_group = "sftcrd"
