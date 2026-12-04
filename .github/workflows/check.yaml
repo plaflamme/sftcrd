@@ -82,6 +82,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends ./dist/sftcrd_*.deb yubico-piv-tool
           sftcrd --version
 
+          sudo mkdir -p /etc/polkit-1/rules.d
+          sudo tee /etc/polkit-1/rules.d/50-pcscd.rules >/dev/null <<'EOF'
+          polkit.addRule(function(action, subject) {
+            if (action.id == "org.debian.pcsc-lite.access_pcsc" ||
+                action.id == "org.debian.pcsc-lite.access_card") {
+              return polkit.Result.YES;
+            }
+          });
+          EOF
+
           sudo mkdir -p /run/sftcrd
           sudo chmod 0755 /run/sftcrd
           sudo bash -c 'umask 000 && RUST_LOG=debug nohup /usr/bin/sftcrd pcscd --socket /run/sftcrd/sftcrd.sock </dev/null >/tmp/sftcrd.log 2>&1 &'
