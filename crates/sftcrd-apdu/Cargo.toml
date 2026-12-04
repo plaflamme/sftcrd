@@ -1,6 +1,6 @@
 [package]
 name = "sftcrd-apdu"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "Shared APDU command, response, and tracing utilities for sftcrd applets."
 

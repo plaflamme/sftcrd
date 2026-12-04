@@ -1,6 +1,6 @@
 [package]
 name = "sftcrd-ifd"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "PC/SC-Lite IFD Handler v3 shared library shim connecting pcscd to the sftcrd daemon."
 

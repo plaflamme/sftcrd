@@ -1,0 +1,11 @@
+publish = false
+shared-version = true
+consolidate-commits = true
+tag-name = "v{{version}}"
+tag-prefix = "v"
+pre-release-commit-message = "chore(release): {{version}}"
+pre-release-hook = [
+  "sh",
+  "-c",
+  "if [ \"$CRATE_NAME\" = \"sftcrd\" ]; then if [ \"$DRY_RUN\" = \"false\" ]; then git-cliff --workdir \"$WORKSPACE_ROOT\" -o \"$WORKSPACE_ROOT/CHANGELOG.md\" --tag \"v$NEW_VERSION\"; else git-cliff --workdir \"$WORKSPACE_ROOT\" --tag \"v$NEW_VERSION\" --unreleased --strip header > /dev/null; fi; fi",
+]

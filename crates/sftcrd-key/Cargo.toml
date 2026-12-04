@@ -1,6 +1,6 @@
 [package]
 name = "sftcrd-key"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "Protocol-agnostic asymmetric slot keys and cryptographic operations for sftcrd applets."
 

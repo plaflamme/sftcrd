@@ -1,6 +1,6 @@
 [package]
 name = "sftcrd-pgp"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "Pure-Rust OpenPGP Card v3.4 applet."
 
