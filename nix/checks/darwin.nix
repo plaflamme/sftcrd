@@ -12,7 +12,12 @@ let
           file:
           let
             testName = lib.strings.removeSuffix ".nix" file;
-            testDef = import ./${suite}/${file};
+            rawTestDef = import ./${suite}/${file};
+            testDef =
+              if builtins.isFunction rawTestDef then
+                rawTestDef { pkgs = throw "pkgs is not available in darwinConfigurations"; }
+              else
+                rawTestDef;
             sftcrdConfig = testDef.nodes.host.services.sftcrd.config or null;
           in
           {

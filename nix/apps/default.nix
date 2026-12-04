@@ -16,7 +16,9 @@ let
           let
             testName = pkgs.lib.strings.removeSuffix ".nix" file;
             appName = "e2e-${suite}-${testName}";
-            testDef = import ../checks/${suite}/${file};
+            rawTestDef = import ../checks/${suite}/${file};
+            testDef =
+              if builtins.isFunction rawTestDef then rawTestDef { inherit pkgs; } else rawTestDef;
             testScript = pkgs.writeText "${appName}.py" ''
               import subprocess
 
