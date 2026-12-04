@@ -5,6 +5,9 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     strategy:
@@ -56,6 +59,7 @@ jobs:
   release-smoke:
     needs:
       - build
+    permissions: {}
     strategy:
       fail-fast: false
       matrix:
