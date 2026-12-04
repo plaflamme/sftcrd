@@ -1,0 +1,93 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["x86_64-linux", "aarch64-linux", "aarch64-darwin"]
+        include:
+          - system: x86_64-linux
+            runs-on: ubuntu-26.04
+          - system: aarch64-linux
+            runs-on: ubuntu-26.04-arm
+          - system: aarch64-darwin
+            runs-on: macos-latest
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - uses: cachix/cachix-action@v17
+        with:
+          name: sftcrd
+          authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+      - name: Build release tarball
+        run: |
+          set -euo pipefail
+          nix build -L .#release-tarball
+          mkdir -p dist
+          cp -L result/*.tar.gz dist/
+      - name: Upload release tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tarball-${{ matrix.system }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs:
+      - build
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Download all release tarballs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-tarball-*
+          merge-multiple: true
+          path: dist
+      - name: Generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: Extract release notes
+        id: git-cliff
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --current --strip all
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ steps.git-cliff.outputs.content }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$RELEASE_NOTES" > release-notes.md
+          args=(
+            release create "${GITHUB_REF_NAME}"
+            --title "${GITHUB_REF_NAME}"
+            --notes-file release-notes.md
+          )
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}" dist/*.tar.gz dist/SHA256SUMS

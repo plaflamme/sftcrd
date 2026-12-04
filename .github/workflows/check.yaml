@@ -36,6 +36,150 @@ jobs:
           if [ -n "$checks" ]; then
             nix build -L $checks
           fi
+      - name: Stage release tarball artifact
+        run: |
+          set -euo pipefail
+          nix build --out-link result-release-tarball .#release-tarball
+          mkdir -p dist
+          cp -L result-release-tarball/*.tar.gz dist/
+      - name: Upload release tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tarball-${{ matrix.system }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release-tarball-smoke:
+    needs:
+      - build
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["x86_64-linux", "aarch64-linux", "aarch64-darwin"]
+        include:
+          - system: x86_64-linux
+            runs-on: ubuntu-26.04
+          - system: aarch64-linux
+            runs-on: ubuntu-26.04-arm
+          - system: aarch64-darwin
+            runs-on: macos-latest
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - name: Download release tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tarball-${{ matrix.system }}
+          path: dist
+      - name: Extract tarball and verify binary
+        run: |
+          set -euo pipefail
+          mkdir -p extracted
+          tar -xzf dist/*.tar.gz --strip-components=1 -C extracted
+          extracted/bin/sftcrd --version
+      - name: Install and smoke-test Linux release tarball
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pcscd yubico-piv-tool
+
+          sudo install -m 0755 extracted/bin/sftcrd /usr/local/bin/sftcrd
+          sudo install -d -m 0755 /usr/lib/pcsc/drivers
+          sudo install -m 0755 extracted/lib/libsftcrd_ifd.so /usr/lib/pcsc/drivers/libsftcrd_ifd.so
+
+          sudo install -d -m 0755 /etc/reader.conf.d
+          sudo tee /etc/reader.conf.d/sftcrd.conf >/dev/null <<'EOF'
+          FRIENDLYNAME      "sftcrd"
+          DEVICENAME        /run/sftcrd/sftcrd.sock
+          LIBPATH           /usr/lib/pcsc/drivers/libsftcrd_ifd.so
+          CHANNELID         1
+          EOF
+
+          sudo install -d -m 0755 /etc/systemd/system/pcscd.service.d
+          sudo tee /etc/systemd/system/pcscd.service.d/sftcrd.conf >/dev/null <<'EOF'
+          [Service]
+          ReadWritePaths=-/run/sftcrd
+          EOF
+          sudo systemctl daemon-reload
+
+          sudo mkdir -p /run/sftcrd
+          sudo chmod 0755 /run/sftcrd
+          sudo bash -c 'umask 000 && RUST_LOG=debug nohup /usr/local/bin/sftcrd pcscd --socket /run/sftcrd/sftcrd.sock </dev/null >/tmp/sftcrd.log 2>&1 &'
+
+          for _ in $(seq 1 50); do
+            [ -S /run/sftcrd/sftcrd.sock ] && break
+            sleep 0.1
+          done
+          test -S /run/sftcrd/sftcrd.sock
+
+          sudo systemctl restart pcscd
+
+          status=""
+          for _ in $(seq 1 30); do
+            if status="$(yubico-piv-tool -r sftcrd -a status 2>/dev/null)"; then
+              break
+            fi
+            sleep 0.5
+          done
+          printf '%s\n' "$status"
+          printf '%s\n' "$status" | grep -q 'Serial Number:.*87654321'
+      - name: Dump Linux diagnostic logs
+        if: failure() && runner.os == 'Linux'
+        run: |
+          echo "=== /tmp/sftcrd.log ==="
+          sudo cat /tmp/sftcrd.log || true
+          echo "=== systemctl status pcscd ==="
+          sudo systemctl status pcscd.service --no-pager || true
+          echo "=== journalctl pcscd ==="
+          sudo journalctl -u pcscd.service -u pcscd.socket --no-pager -n 200 || true
+      - name: Install and smoke-test macOS release tarball
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          brew install yubico-piv-tool
+
+          sudo install -d -m 0755 /usr/local/bin
+          sudo install -m 0755 extracted/bin/sftcrd /usr/local/bin/sftcrd
+
+          sudo mkdir -p /usr/local/libexec/SmartCardServices/drivers
+          sudo rm -rf /usr/local/libexec/SmartCardServices/drivers/ifd-sftcrd.bundle
+          sudo cp -R extracted/lib/ifd-sftcrd.bundle /usr/local/libexec/SmartCardServices/drivers/ifd-sftcrd.bundle
+
+          sudo tee /etc/reader.conf >/dev/null <<'EOF'
+          FRIENDLYNAME "sftcrd"
+          DEVICENAME   /var/run/sftcrd/sftcrd.sock
+          LIBPATH      /usr/local/libexec/SmartCardServices/drivers/ifd-sftcrd.bundle
+          CHANNELID    1
+          EOF
+
+          sudo mkdir -p /var/run/sftcrd
+          sudo chmod 0755 /var/run/sftcrd
+          sudo bash -c 'umask 000 && RUST_LOG=debug nohup /usr/local/bin/sftcrd pcscd --socket /var/run/sftcrd/sftcrd.sock </dev/null >/var/log/sftcrd.log 2>&1 &'
+
+          for _ in $(seq 1 50); do
+            [ -S /var/run/sftcrd/sftcrd.sock ] && break
+            sleep 0.1
+          done
+          test -S /var/run/sftcrd/sftcrd.sock
+
+          sudo launchctl kickstart -k system/com.apple.ifdreader 2>/dev/null || sudo killall -SIGKILL com.apple.ifdreader 2>/dev/null || true
+
+          status=""
+          for _ in $(seq 1 30); do
+            if status="$(yubico-piv-tool -r sftcrd -a status 2>/dev/null)"; then
+              break
+            fi
+            sleep 0.5
+          done
+          printf '%s\n' "$status"
+          printf '%s\n' "$status" | grep -q 'Serial Number:.*87654321'
+      - name: Dump macOS diagnostic logs
+        if: failure() && runner.os == 'macOS'
+        run: |
+          echo "=== /var/log/sftcrd.log ==="
+          sudo cat /var/log/sftcrd.log || true
+          echo "=== system_profiler SPSmartCardsDataType ==="
+          system_profiler SPSmartCardsDataType || true
 
   e2e-matrix:
     runs-on: ubuntu-latest
@@ -111,6 +255,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - build
+      - release-tarball-smoke
       - e2e-matrix
       - e2e
     steps:
