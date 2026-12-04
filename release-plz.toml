@@ -21,7 +21,8 @@ changelog_include = [
   "sftcrd-tlv",
 ]
 git_tag_enable = true
-git_release_enable = false
+git_release_enable = true
+git_release_draft = true
 version_group = "sftcrd"
 
 [[package]]

@@ -1,10 +1,17 @@
 name: release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and publish (e.g. v0.1.0)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -25,6 +32,8 @@ jobs:
     runs-on: ${{ matrix.runs-on }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
       - uses: cachix/install-nix-action@v32
         with:
           nix_path: nixpkgs=channel:nixos-unstable
@@ -54,12 +63,10 @@ jobs:
   publish:
     needs:
       - build
-    if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -71,28 +78,18 @@ jobs:
           set -euo pipefail
           (cd dist && sha256sum -- *.tar.gz *.deb > SHA256SUMS)
           cat dist/SHA256SUMS
-      - name: Create GitHub Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          awk -v ver="$version" '
-            $0 ~ "^## \\[" ver "\\]" { in_section = 1; print; next }
-            in_section && /^## \[/ { exit }
-            in_section { print }
-          ' CHANGELOG.md > release-notes.md
-
-          args=(
-            release create "${GITHUB_REF_NAME}"
-            --title "${GITHUB_REF_NAME}"
+          gh release upload "${RELEASE_TAG}" dist/*.tar.gz dist/*.deb dist/SHA256SUMS --clobber
+          edit_args=(
+            release edit "${RELEASE_TAG}"
+            --draft=false
           )
-          if [ -s release-notes.md ]; then
-            args+=(--notes-file release-notes.md)
-          else
-            args+=(--generate-notes)
+          if [[ "${RELEASE_TAG}" == *-* ]]; then
+            edit_args+=(--prerelease)
           fi
-          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
-            args+=(--prerelease)
-          fi
-          gh "${args[@]}" dist/*.tar.gz dist/*.deb dist/SHA256SUMS
+          gh "${edit_args[@]}"
