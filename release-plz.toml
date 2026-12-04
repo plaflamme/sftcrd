@@ -2,7 +2,6 @@
 git_only = true
 publish = false
 semver_check = false
-changelog_config = "cliff.toml"
 changelog_update = false
 git_tag_enable = false
 git_tag_name = "v{{ version }}"

@@ -237,7 +237,7 @@ nix build -L .#docs
 
 ## Releasing
 
-All workspace crates inherit their version from `[workspace.package].version` in `Cargo.toml`. Releases and changelog updates are managed with [`release-plz`](https://release-plz.dev/) (`release-plz.toml`, `git_only = true`) and [`git-cliff`](https://git-cliff.org/) (`cliff.toml`), both provided in `nix develop`.
+All workspace crates inherit their version from `[workspace.package].version` in `Cargo.toml`. Releases and changelog updates are managed with [`release-plz`](https://release-plz.dev/) (`release-plz.toml`, `git_only = true`), provided in `nix develop`.
 
 From a clean `main` branch inside `nix develop`:
 
