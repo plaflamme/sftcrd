@@ -36,20 +36,24 @@ jobs:
           if [ -n "$checks" ]; then
             nix build -L $checks
           fi
-      - name: Stage release tarball artifact
+      - name: Stage release artifacts
         run: |
           set -euo pipefail
-          nix build --out-link result-release-tarball .#release-tarball
           mkdir -p dist
+          nix build --out-link result-release-tarball .#release-tarball
           cp -L result-release-tarball/*.tar.gz dist/
-      - name: Upload release tarball
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            nix build --out-link result-deb .#deb
+            cp -L result-deb/*.deb dist/
+          fi
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-tarball-${{ matrix.system }}
-          path: dist/*.tar.gz
+          name: release-artifacts-${{ matrix.system }}
+          path: dist/*
           if-no-files-found: error
 
-  release-tarball-smoke:
+  release-smoke:
     needs:
       - build
     strategy:
@@ -65,46 +69,22 @@ jobs:
             runs-on: macos-latest
     runs-on: ${{ matrix.runs-on }}
     steps:
-      - name: Download release tarball
+      - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
-          name: release-tarball-${{ matrix.system }}
+          name: release-artifacts-${{ matrix.system }}
           path: dist
-      - name: Extract tarball and verify binary
-        run: |
-          set -euo pipefail
-          mkdir -p extracted
-          tar -xzf dist/*.tar.gz --strip-components=1 -C extracted
-          extracted/bin/sftcrd --version
-      - name: Install and smoke-test Linux release tarball
+      - name: Install and smoke-test Linux .deb package
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pcscd yubico-piv-tool
-
-          sudo install -m 0755 extracted/bin/sftcrd /usr/local/bin/sftcrd
-          sudo install -d -m 0755 /usr/lib/pcsc/drivers
-          sudo install -m 0755 extracted/lib/libsftcrd_ifd.so /usr/lib/pcsc/drivers/libsftcrd_ifd.so
-
-          sudo install -d -m 0755 /etc/reader.conf.d
-          sudo tee /etc/reader.conf.d/sftcrd.conf >/dev/null <<'EOF'
-          FRIENDLYNAME      "sftcrd"
-          DEVICENAME        /run/sftcrd/sftcrd.sock
-          LIBPATH           /usr/lib/pcsc/drivers/libsftcrd_ifd.so
-          CHANNELID         1
-          EOF
-
-          sudo install -d -m 0755 /etc/systemd/system/pcscd.service.d
-          sudo tee /etc/systemd/system/pcscd.service.d/sftcrd.conf >/dev/null <<'EOF'
-          [Service]
-          ReadWritePaths=-/run/sftcrd
-          EOF
-          sudo systemctl daemon-reload
+          sudo apt-get install -y --no-install-recommends ./dist/sftcrd_*.deb yubico-piv-tool
+          sftcrd --version
 
           sudo mkdir -p /run/sftcrd
           sudo chmod 0755 /run/sftcrd
-          sudo bash -c 'umask 000 && RUST_LOG=debug nohup /usr/local/bin/sftcrd pcscd --socket /run/sftcrd/sftcrd.sock </dev/null >/tmp/sftcrd.log 2>&1 &'
+          sudo bash -c 'umask 000 && RUST_LOG=debug nohup /usr/bin/sftcrd pcscd --socket /run/sftcrd/sftcrd.sock </dev/null >/tmp/sftcrd.log 2>&1 &'
 
           for _ in $(seq 1 50); do
             [ -S /run/sftcrd/sftcrd.sock ] && break
@@ -136,6 +116,10 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
+          mkdir -p extracted
+          tar -xzf dist/*.tar.gz --strip-components=1 -C extracted
+          extracted/bin/sftcrd --version
+
           brew install yubico-piv-tool
 
           sudo install -d -m 0755 /usr/local/bin
@@ -255,7 +239,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - build
-      - release-tarball-smoke
+      - release-smoke
       - e2e-matrix
       - e2e
     steps:

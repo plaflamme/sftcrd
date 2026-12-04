@@ -34,17 +34,21 @@ jobs:
         with:
           name: sftcrd
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
-      - name: Build release tarball
+      - name: Build release artifacts
         run: |
           set -euo pipefail
-          nix build -L .#release-tarball
           mkdir -p dist
-          cp -L result/*.tar.gz dist/
-      - name: Upload release tarball
+          nix build -L --out-link result-release-tarball .#release-tarball
+          cp -L result-release-tarball/*.tar.gz dist/
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            nix build -L --out-link result-deb .#deb
+            cp -L result-deb/*.deb dist/
+          fi
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-tarball-${{ matrix.system }}
-          path: dist/*.tar.gz
+          name: release-artifacts-${{ matrix.system }}
+          path: dist/*
           if-no-files-found: error
 
   publish:
@@ -56,16 +60,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Download all release tarballs
+      - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: release-tarball-*
+          pattern: release-artifacts-*
           merge-multiple: true
           path: dist
       - name: Generate SHA256SUMS
         run: |
           set -euo pipefail
-          (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
+          (cd dist && sha256sum -- *.tar.gz *.deb > SHA256SUMS)
           cat dist/SHA256SUMS
       - name: Create GitHub Release
         env:
@@ -91,4 +95,4 @@ jobs:
           if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
             args+=(--prerelease)
           fi
-          gh "${args[@]}" dist/*.tar.gz dist/SHA256SUMS
+          gh "${args[@]}" dist/*.tar.gz dist/*.deb dist/SHA256SUMS

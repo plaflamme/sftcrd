@@ -19,7 +19,14 @@ let
       aarch64-linux = "aarch64-unknown-linux-gnu";
       aarch64-darwin = "aarch64-apple-darwin";
     }
-    .${hostPlatform.system} or (throw "Unsupported system for release-tarball: ${hostPlatform.system}");
+    .${hostPlatform.system} or (throw "Unsupported system for release artifacts: ${hostPlatform.system}");
+
+  debArch =
+    {
+      x86_64-linux = "amd64";
+      aarch64-linux = "arm64";
+    }
+    .${hostPlatform.system} or null;
 
   releaseDir = "sftcrd-${version}-${targetTriple}";
   tarballName = "${releaseDir}.tar.gz";
@@ -37,11 +44,11 @@ let
     "IFDHICCPresence"
   ];
 
-  # Linux portable build:
+  # Portable Linux binaries:
   # - sftcrd daemon: statically linked with musl via cargo-zigbuild
   # - libsftcrd_ifd.so: dynamically linked against glibc 2.31 via cargo-zigbuild
   #   with Nix RPATH/RUNPATH stripped via patchelf
-  linuxDerivation =
+  linuxBinaries =
     let
       arch = hostPlatform.parsed.cpu.name;
       muslTarget = "${arch}-unknown-linux-musl";
@@ -58,7 +65,7 @@ let
       cargoVendorDir = craneLib.vendorCargoDeps { inherit src; };
     in
     pkgs.stdenv.mkDerivation {
-      pname = "sftcrd-release-tarball";
+      pname = "sftcrd-portable-linux";
       inherit version src;
 
       nativeBuildInputs = [
@@ -67,8 +74,6 @@ let
         pkgs.zig
         pkgs.patchelf
         pkgs.binutils
-        pkgs.gnutar
-        pkgs.gzip
       ];
 
       dontConfigure = true;
@@ -98,16 +103,11 @@ let
           --target "${gnuTarget}.${glibcFloor}" \
           -p sftcrd-ifd
 
-        stage_root="$TMPDIR/stage"
-        stage="$stage_root/${releaseDir}"
+        stage="$TMPDIR/stage"
         mkdir -p "$stage/bin" "$stage/lib"
 
         install -m 0755 "target/${muslTarget}/release/sftcrd" "$stage/bin/sftcrd"
         install -m 0755 "target/${gnuTarget}/release/libsftcrd_ifd.so" "$stage/lib/libsftcrd_ifd.so"
-        cp "${../LICENSE}" "$stage/LICENSE"
-        cp "${../README.md}" "$stage/README.md"
-        chmod 0644 "$stage/LICENSE" "$stage/README.md"
-
         patchelf --remove-rpath "$stage/lib/libsftcrd_ifd.so"
 
         runHook postBuild
@@ -116,7 +116,7 @@ let
       checkPhase = ''
         runHook preCheck
 
-        stage="$TMPDIR/stage/${releaseDir}"
+        stage="$TMPDIR/stage"
         bin="$stage/bin/sftcrd"
         so="$stage/lib/libsftcrd_ifd.so"
 
@@ -191,18 +191,157 @@ let
       installPhase = ''
         runHook preInstall
 
-        mkdir -p "$out"
-        tar \
-          --sort=name \
-          --mtime=@0 \
-          --owner=0 \
-          --group=0 \
-          --numeric-owner \
-          -cf - \
-          -C "$TMPDIR/stage" \
-          "${releaseDir}" \
-          | gzip -n > "$out/${tarballName}"
+        mkdir -p "$out/bin" "$out/lib"
+        install -m 0755 "$TMPDIR/stage/bin/sftcrd" "$out/bin/sftcrd"
+        install -m 0755 "$TMPDIR/stage/lib/libsftcrd_ifd.so" "$out/lib/libsftcrd_ifd.so"
 
+        runHook postInstall
+      '';
+    };
+
+  linuxTarball = pkgs.stdenv.mkDerivation {
+    pname = "sftcrd-release-tarball";
+    inherit version;
+
+    dontUnpack = true;
+    dontConfigure = true;
+    dontFixup = true;
+
+    nativeBuildInputs = [
+      pkgs.gnutar
+      pkgs.gzip
+    ];
+
+    installPhase = ''
+      runHook preInstall
+
+      stage="$TMPDIR/stage/${releaseDir}"
+      mkdir -p "$stage/bin" "$stage/lib"
+      install -m 0755 "${linuxBinaries}/bin/sftcrd" "$stage/bin/sftcrd"
+      install -m 0755 "${linuxBinaries}/lib/libsftcrd_ifd.so" "$stage/lib/libsftcrd_ifd.so"
+      install -m 0644 "${../LICENSE}" "$stage/LICENSE"
+      install -m 0644 "${../README.md}" "$stage/README.md"
+
+      mkdir -p "$out"
+      tar \
+        --sort=name \
+        --mtime=@0 \
+        --owner=0 \
+        --group=0 \
+        --numeric-owner \
+        -cf - \
+        -C "$TMPDIR/stage" \
+        "${releaseDir}" \
+        | gzip -n > "$out/${tarballName}"
+
+      runHook postInstall
+    '';
+  };
+
+  linuxDeb =
+    let
+      debName = "sftcrd_${version}_${debArch}.deb";
+      readerConf = pkgs.writeText "sftcrd.conf" ''
+        FRIENDLYNAME      "sftcrd"
+        DEVICENAME        /run/sftcrd/sftcrd.sock
+        LIBPATH           /usr/lib/pcsc/drivers/libsftcrd_ifd.so
+        CHANNELID         1
+      '';
+      pcscdDropIn = pkgs.writeText "pcscd-sftcrd.conf" ''
+        [Service]
+        ReadWritePaths=-/run/sftcrd
+      '';
+      postInstallScript = pkgs.writeText "postinstall.sh" ''
+        #!/bin/sh
+        set -e
+        if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+          systemctl daemon-reload || true
+        fi
+      '';
+      nfpmConfig = (pkgs.formats.yaml { }).generate "nfpm.yaml" {
+        name = "sftcrd";
+        arch = debArch;
+        platform = "linux";
+        inherit version;
+        section = "utils";
+        priority = "optional";
+        maintainer = "Philippe Laflamme";
+        description = "Software smartcard daemon (PIV & OpenPGP) and PC/SC-Lite IFD handler";
+        homepage = "https://github.com/plaflamme/sftcrd";
+        license = "Apache-2.0";
+        depends = [ "pcscd" ];
+        contents = [
+          {
+            src = "${linuxBinaries}/bin/sftcrd";
+            dst = "/usr/bin/sftcrd";
+            file_info.mode = 493; # 0755
+          }
+          {
+            src = "${linuxBinaries}/lib/libsftcrd_ifd.so";
+            dst = "/usr/lib/pcsc/drivers/libsftcrd_ifd.so";
+            file_info.mode = 493; # 0755
+          }
+          {
+            src = "${readerConf}";
+            dst = "/etc/reader.conf.d/sftcrd.conf";
+            type = "config|noreplace";
+            file_info.mode = 420; # 0644
+          }
+          {
+            src = "${pcscdDropIn}";
+            dst = "/usr/lib/systemd/system/pcscd.service.d/sftcrd.conf";
+            file_info.mode = 420; # 0644
+          }
+          {
+            src = "${../LICENSE}";
+            dst = "/usr/share/doc/sftcrd/LICENSE";
+            file_info.mode = 420; # 0644
+          }
+        ];
+        scripts = {
+          postinstall = "${postInstallScript}";
+        };
+      };
+    in
+    pkgs.stdenv.mkDerivation {
+      pname = "sftcrd-deb";
+      inherit version;
+
+      dontUnpack = true;
+      dontConfigure = true;
+      dontFixup = true;
+      doCheck = true;
+
+      nativeBuildInputs = [
+        pkgs.nfpm
+        pkgs.dpkg
+      ];
+
+      buildPhase = ''
+        runHook preBuild
+        nfpm pkg --config "${nfpmConfig}" --packager deb --target "$TMPDIR/${debName}"
+        runHook postBuild
+      '';
+
+      checkPhase = ''
+        runHook preCheck
+        deb="$TMPDIR/${debName}"
+        dpkg-deb -I "$deb"
+        contents="$(dpkg-deb -c "$deb")"
+        printf '%s\n' "$contents"
+        depends="$(dpkg-deb -f "$deb" Depends)"
+        printf '%s\n' "$depends" | grep -q 'pcscd'
+        printf '%s\n' "$contents" | grep -q './usr/bin/sftcrd'
+        printf '%s\n' "$contents" | grep -q './usr/lib/pcsc/drivers/libsftcrd_ifd.so'
+        printf '%s\n' "$contents" | grep -q './etc/reader.conf.d/sftcrd.conf'
+        printf '%s\n' "$contents" | grep -q './usr/lib/systemd/system/pcscd.service.d/sftcrd.conf'
+        runHook postCheck
+      '';
+
+      installPhase = ''
+        runHook preInstall
+        mkdir -p "$out"
+        install -m 0644 "$TMPDIR/${debName}" "$out/${debName}"
         runHook postInstall
       '';
     };
@@ -212,7 +351,7 @@ let
   #   matching nix/darwin-module.nix
   # - Rewrites libsftcrd_ifd.dylib install_name to @rpath/libsftcrd_ifd.dylib
   #   and re-signs ad-hoc for Apple Silicon
-  darwinDerivation =
+  darwinTarball =
     let
       infoPlist = pkgs.writeText "Info.plist" (
         lib.generators.toPlist { escape = true; } {
@@ -335,8 +474,13 @@ let
     };
 in
 if isLinux then
-  linuxDerivation
+  {
+    release-tarball = linuxTarball;
+    deb = linuxDeb;
+  }
 else if isDarwin then
-  darwinDerivation
+  {
+    release-tarball = darwinTarball;
+  }
 else
-  throw "Unsupported platform for release-tarball: ${hostPlatform.system}"
+  throw "Unsupported platform for release artifacts: ${hostPlatform.system}"
