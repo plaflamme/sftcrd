@@ -77,10 +77,7 @@ let
     );
 in
 pkgs.lib.optionalAttrs (system == "x86_64-linux") (
-  mkChecks "piv" [
-    pkgs.yubico-piv-tool
-    (import ./piv-apdu.nix { inherit pkgs; })
-  ]
+  mkChecks "piv" [ pkgs.yubico-piv-tool ]
   // mkChecks "pgp" [ pkgs.gnupg ]
   // mkChecks "ifd" [
     pkgs.opensc
