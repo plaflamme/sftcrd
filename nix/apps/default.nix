@@ -95,14 +95,15 @@ let
               program = pkgs.lib.getExe (
                 pkgs.writeShellApplication {
                   name = appName;
-                  runtimeInputs = extraPackages ++ [
+                  runtimeInputs = [
                     nix-darwin.packages.${system}.darwin-rebuild
                     pkgs.python3
                     pkgs.coreutils
                     pkgs.diffutils
                     pkgs.openssl
                     keyroostctl
-                  ];
+                  ]
+                  ++ extraPackages;
                   text = ''
                     tail_pid=""
                     cleanup() {
@@ -179,7 +180,7 @@ in
 pkgs.lib.optionalAttrs (system == "aarch64-darwin") (
   (mkDarwinApps "piv" [
     pkgs.yubico-piv-tool
-    (pkgs.python3.withPackages (ps: [ ps.pyscard ]))
+    (import ../checks/piv-apdu.nix { inherit pkgs; })
   ])
   // (mkDarwinApps "pgp" [ pkgs.gnupg ])
 )

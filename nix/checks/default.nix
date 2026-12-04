@@ -79,7 +79,7 @@ in
 pkgs.lib.optionalAttrs (system == "x86_64-linux") (
   mkChecks "piv" [
     pkgs.yubico-piv-tool
-    (pkgs.python3.withPackages (ps: [ ps.pyscard ]))
+    (import ./piv-apdu.nix { inherit pkgs; })
   ]
   // mkChecks "pgp" [ pkgs.gnupg ]
   // mkChecks "ifd" [
