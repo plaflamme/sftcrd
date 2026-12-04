@@ -237,18 +237,16 @@ nix build -L .#docs
 
 ## Releasing
 
-All workspace crates inherit their version from `[workspace.package].version` in `Cargo.toml`. Releases are automated with [`cargo-release`](https://github.com/crate-ci/cargo-release) (`release.toml`) and [`git-cliff`](https://git-cliff.org/) (`cliff.toml`), both provided in `nix develop`.
+All workspace crates inherit their version from `[workspace.package].version` in `Cargo.toml`. Releases and changelog updates are managed with [`release-plz`](https://release-plz.dev/) (`release-plz.toml`, `git_only = true`) and [`git-cliff`](https://git-cliff.org/) (`cliff.toml`), both provided in `nix develop`.
 
 From a clean `main` branch inside `nix develop`:
 
 ```bash
-# Preview the unreleased changelog entries
-git-cliff --unreleased --strip header
+# Update Cargo.toml, Cargo.lock, and CHANGELOG.md for the next release
+release-plz update
 
-# Dry-run a release (default mode; does not modify files, commit, or push)
-cargo release <patch|minor|major|X.Y.Z>
-
-# Execute the release: bumps workspace version, updates CHANGELOG.md,
-# creates commit "chore(release): <version>", tags "v<version>", and pushes
-cargo release <patch|minor|major|X.Y.Z> --execute
+# Or set an explicit version
+release-plz set-version sftcrd@<X.Y.Z>
 ```
+
+Once the version bump commit is on `main`, pushing tag `v<X.Y.Z>` (or running `release-plz release --git-token "$GITHUB_TOKEN"`) triggers `.github/workflows/release.yml`, which builds the portable Linux and macOS tarballs, generates `SHA256SUMS`, extracts release notes from `CHANGELOG.md`, and publishes the GitHub Release.

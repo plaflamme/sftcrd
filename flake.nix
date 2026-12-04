@@ -143,7 +143,7 @@
             devShells.default = config.devShells.rust.overrideAttrs (old: {
               nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
                 pkgs.git-cliff
-                pkgs.cargo-release
+                pkgs.release-plz
               ];
             });
           };

@@ -11,14 +11,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 """
 body = """
 {%- if version %}
+    {%- set ver = version | trim_start_matches(pat="v") %}
     {%- if previous.version %}
-## [{{ version | trim_start_matches(pat="v") }}](https://github.com/plaflamme/sftcrd/compare/{{ previous.version }}...{{ version }}) - {{ timestamp | date(format="%Y-%m-%d") }}
+        {%- set prev_ver = previous.version | trim_start_matches(pat="v") %}
+## [{{ ver }}](https://github.com/plaflamme/sftcrd/compare/v{{ prev_ver }}...v{{ ver }}) - {{ timestamp | date(format="%Y-%m-%d") }}
     {%- else %}
-## [{{ version | trim_start_matches(pat="v") }}](https://github.com/plaflamme/sftcrd/releases/tag/{{ version }}) - {{ timestamp | date(format="%Y-%m-%d") }}
+## [{{ ver }}](https://github.com/plaflamme/sftcrd/releases/tag/v{{ ver }}) - {{ timestamp | date(format="%Y-%m-%d") }}
     {%- endif %}
 {%- else %}
     {%- if previous.version %}
-## [Unreleased](https://github.com/plaflamme/sftcrd/compare/{{ previous.version }}...HEAD)
+        {%- set prev_ver = previous.version | trim_start_matches(pat="v") %}
+## [Unreleased](https://github.com/plaflamme/sftcrd/compare/v{{ prev_ver }}...HEAD)
     {%- else %}
 ## [Unreleased]
     {%- endif %}
