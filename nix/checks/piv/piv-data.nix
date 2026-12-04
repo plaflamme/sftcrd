@@ -1,9 +1,4 @@
-{ pkgs, ... }:
 {
-  nodes.host.environment.systemPackages = [
-    (pkgs.python3.withPackages (ps: [ ps.pyscard ]))
-  ];
-
   testScript = ''
     # Write a helper script on the VM for raw PC/SC APDU checks (exact SW1SW2
     # assertions and single-session PIN-policy 'always' ordering).
@@ -17,7 +12,8 @@
     def connect_piv():
         rlist = readers()
         assert rlist, "No PC/SC readers found"
-        conn = rlist[0].createConnection()
+        reader = next((r for r in rlist if "sftcrd" in str(r).lower()), rlist[0])
+        conn = reader.createConnection()
         conn.connect()
         _, sw1, sw2 = transmit(conn, [0x00, 0xA4, 0x04, 0x00, len(PIV_AID)] + PIV_AID)
         assert (sw1, sw2) == (0x90, 0x00), f"SELECT PIV failed: {sw1:02X}{sw2:02X}"
