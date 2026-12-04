@@ -401,9 +401,19 @@ let
         install -m 0644 "${../LICENSE}" "$stage/LICENSE"
         install -m 0644 "${../README.md}" "$stage/README.md"
 
+        bin="$stage/bin/sftcrd"
         dylib="$bundle/Contents/MacOS/libsftcrd_ifd.dylib"
+        for target_file in "$bin" "$dylib"; do
+          while IFS= read -r dep; do
+            case "$dep" in
+              /nix/store/*/lib/libiconv.2.dylib)
+                install_name_tool -change "$dep" /usr/lib/libiconv.2.dylib "$target_file"
+                ;;
+            esac
+          done < <(otool -L "$target_file" | tail -n +2 | awk '{print $1}')
+        done
         install_name_tool -id @rpath/libsftcrd_ifd.dylib "$dylib"
-        codesign -f -s - "$dylib"
+        codesign -f -s - "$bin" "$dylib"
 
         runHook postBuild
       '';
