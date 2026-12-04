@@ -102,6 +102,15 @@
               docs = pkgs.callPackage ./nix/docs.nix {
                 inherit optionsDoc sftcrd rustdoc;
               };
+              release-tarball = pkgs.callPackage ./nix/release.nix {
+                inherit
+                  craneLib
+                  src
+                  sftcrd
+                  ;
+                sftcrd-ifd = config.packages.sftcrd-ifd;
+                rustToolchain = config.rust-project.toolchain;
+              };
             };
 
             checks =
