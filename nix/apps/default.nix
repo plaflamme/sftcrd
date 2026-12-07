@@ -113,6 +113,9 @@ let
                         kill "$tail_pid" 2>/dev/null || true
                         wait "$tail_pid" 2>/dev/null || true
                       fi
+                      if command -v gpgconf >/dev/null 2>&1; then
+                        gpgconf --kill all 2>/dev/null || true
+                      fi
                     }
                     trap cleanup EXIT
 
@@ -125,7 +128,7 @@ let
                         sudo mv "/etc/$rel" "/etc/$rel.before-nix-darwin"
                       fi
                     done < <(find -H "$system/etc" -type l -print0)
-                    if [ -f /etc/profile ] && grep -q 'etc/profile.d/nix-daemon.sh' /etc/profile; then
+                    if [ -f /etc/profile ] && [ "$(readlink /etc/profile || true)" != "/etc/static/profile" ] && grep -q 'etc/profile.d/nix-daemon.sh' /etc/profile; then
                       sudo mv /etc/profile /etc/profile.before-nix-darwin
                     fi
                     sudo --preserve-env=PATH "$(command -v darwin-rebuild)" switch --flake "${self}#${appName}"
@@ -137,6 +140,12 @@ let
 
                     test -f "$plist"
                     sudo launchctl list org.nixos.sftcrd >/dev/null
+
+                    # Restart sftcrd so consecutive e2e-* app runs on the same runner
+                    # start with fresh in-memory card state even when the plist is unchanged.
+                    sudo rm -f "$sock"
+                    sudo launchctl kickstart -k system/org.nixos.sftcrd
+                    sudo launchctl kickstart -k system/com.apple.ifdreader 2>/dev/null || sudo killall -SIGKILL com.apple.ifdreader 2>/dev/null || true
 
                     for _ in $(seq 1 50); do
                       if [ -S "$sock" ]; then

@@ -200,28 +200,20 @@ jobs:
               "aarch64-linux": "ubuntu-26.04-arm",
               "aarch64-darwin": "macos-latest"
             } as $runners |
-            (
-              (.checks | to_entries | map(
-                .key as $sys |
-                $runners[$sys] as $runner |
-                .value | keys | map(select(startswith("e2e-")) | {
-                  system: $sys,
-                  check: .,
-                  cmd: ("nix build -L .#checks." + $sys + "." + .),
-                  "runs-on": $runner
-                })
-              )) +
-              (.apps // {} | to_entries | map(
-                .key as $sys |
-                $runners[$sys] as $runner |
-                .value | keys | map(select(startswith("e2e-")) | {
-                  system: $sys,
-                  check: .,
-                  cmd: ("nix run -L .#" + .),
-                  "runs-on": $runner
-                })
-              ))
-            ) | flatten
+            . as $flake |
+            $runners | to_entries | map(
+              .key as $sys |
+              .value as $runner |
+              (($flake.checks[$sys] // {}) | keys | map(select(startswith("e2e-")))) as $checks |
+              (($flake.apps[$sys] // {}) | keys | map(select(startswith("e2e-")))) as $apps |
+              select(($checks | length) + ($apps | length) > 0) |
+              {
+                system: $sys,
+                "runs-on": $runner,
+                checks: ($checks | map(".#checks." + $sys + "." + .) | join(" ")),
+                apps: ($apps | join(" "))
+              }
+            )
           ')"
           echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
 
@@ -245,7 +237,18 @@ jobs:
         with:
           name: sftcrd
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
-      - run: ${{ matrix.cmd }}
+      - name: Run e2e checks
+        if: matrix.checks != ''
+        run: nix build -L ${{ matrix.checks }}
+      - name: Run e2e apps
+        if: matrix.apps != ''
+        run: |
+          set -euo pipefail
+          for app in ${{ matrix.apps }}; do
+            echo "::group::$app"
+            nix run -L ".#$app"
+            echo "::endgroup::"
+          done
 
   # aggregate the result of all matrix jobs to allow branch protection to point at a specific job
   checks-status:
