@@ -1,0 +1,19 @@
+[package]
+name = "sftcrd-fido"
+version.workspace = true
+edition = "2024"
+description = "Pure-Rust FIDO2 (CTAP 2.0/2.1) card-side authenticator applet."
+
+[dependencies]
+ciborium = { workspace = true }
+ecdsa = { workspace = true }
+elliptic-curve = { workspace = true }
+p256 = { workspace = true }
+rand = { workspace = true }
+sftcrd-key = { workspace = true }
+tracing = { workspace = true }
+x509-cert = { workspace = true }
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

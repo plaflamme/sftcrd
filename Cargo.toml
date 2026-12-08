@@ -7,6 +7,7 @@ members = [
     "crates/sftcrd-tlv",
     "crates/sftcrd-piv",
     "crates/sftcrd-pgp",
+    "crates/sftcrd-fido",
     "crates/sftcrd",
 ]
 resolver = "2"
@@ -18,6 +19,8 @@ version = "0.1.0"
 aes = "0.9"
 apdu-app = "0.2"
 apdu-dispatch = "0.4"
+cbc = { version = "0.2", features = ["alloc"] }
+ciborium = "0.2"
 cipher = "0.5"
 clap = { version = "4", features = ["derive"] }
 des = "0.9"
@@ -26,6 +29,8 @@ ed25519-dalek = { version = "3.0", features = ["rand_core"] }
 elliptic-curve = { version = "0.14", features = ["sec1", "pkcs8"] }
 figment = { version = "0.10", features = ["toml"] }
 hex = "0.4"
+hkdf = "0.13"
+hmac = "0.13"
 iso7816 = "0.2"
 keyroost-openpgp = "0.17.0"
 keyroost-piv = "0.17.0"
@@ -38,6 +43,7 @@ rand = "0.10"
 rsa = { version = "0.10", features = ["hazmat", "pkcs1v15"] }
 serde = { version = "1.0", features = ["derive"] }
 sftcrd-apdu = { path = "crates/sftcrd-apdu" }
+sftcrd-fido = { path = "crates/sftcrd-fido" }
 sftcrd-ifd-proto = { path = "crates/sftcrd-ifd-proto" }
 sftcrd-key = { path = "crates/sftcrd-key" }
 sftcrd-pgp = { path = "crates/sftcrd-pgp" }
@@ -45,6 +51,7 @@ sftcrd-piv = { path = "crates/sftcrd-piv" }
 sftcrd-tlv = { path = "crates/sftcrd-tlv" }
 sha1 = "0.11"
 sha2 = "0.11"
+subtle = "2.6"
 toml-example = "0.17"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
