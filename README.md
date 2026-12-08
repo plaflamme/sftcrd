@@ -46,9 +46,16 @@ When started without overrides in `--config`:
 
 ## Getting Started
 
+### GitHub Actions
+
+To set up `sftcrd` in GitHub Actions workflows, use the [`plaflamme/setup-sftcrd`](https://github.com/plaflamme/setup-sftcrd) action. See that repository for available inputs and usage examples.
+
 ### NixOS Module
 
-Enable `services.sftcrd` in your NixOS configuration. By default (`mode = "pcscd"`), the module configures `services.pcscd` with `libsftcrd_ifd.so` and a socket-activated `sftcrd.socket` / `sftcrd.service` — no `vsmartcard-vpcd` required:
+Enable `services.sftcrd` in your NixOS configuration. Typically, this would not be added to an actual hosts's configuration, but rather a NixOS VM used during tests.
+Refer to the flake's own `e2e` checks for examples.
+
+By default (`mode = "pcscd"`), the module configures `services.pcscd` with `libsftcrd_ifd.so` and a socket-activated `sftcrd.socket` / `sftcrd.service` — no `vsmartcard-vpcd` required:
 
 ```nix
 {
