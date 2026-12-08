@@ -11,12 +11,15 @@
 //! - `sftcrd pcscd`: Unix domain socket listener speaking [`sftcrd_ifd_proto`]
 //!   (with systemd socket activation support)
 //! - `sftcrd vpcd`: TCP listener speaking the `VSmartCard` protocol
+//! - `sftcrd uhid` (Linux): virtual USB HID FIDO2 device via `/dev/uhid`
 //! - APDU dispatch between the host and the [`sftcrd_piv`], [`sftcrd_pgp`],
 //!   and [`sftcrd_fido`] applets
 //! - Power state management
 
 pub mod pcscd;
 pub mod session;
+#[cfg(target_os = "linux")]
+pub mod uhid;
 pub mod vpcd;
 
 use serde::Deserialize;

@@ -1146,6 +1146,7 @@ name = "sftcrd"
 version = "0.1.0"
 dependencies = [
  "apdu-dispatch",
+ "ciborium",
  "clap",
  "figment",
  "hex",
