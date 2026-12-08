@@ -44,6 +44,11 @@ in
         when `mode = "vpcd"`.
       '';
     };
+
+    uhid.enable = lib.mkEnableOption ''
+      exposing the FIDO2 authenticator as a virtual USB HID device via
+      `/dev/uhid` (`--uhid`, Linux / NixOS only)
+    '';
   };
 
   config =
@@ -52,7 +57,8 @@ in
         if (cfg.config != null) then (pkgs.formats.toml { }).generate "sftcrd.toml" cfg.config else null;
       commonArgs =
         lib.optionalString (cfg.atr != null) " --atr ${cfg.atr}"
-        + lib.optionalString (configToml != null) " --config ${configToml}";
+        + lib.optionalString (configToml != null) " --config ${configToml}"
+        + lib.optionalString cfg.uhid.enable " --uhid";
     in
     lib.mkIf cfg.enable (
       lib.mkMerge [
@@ -66,6 +72,16 @@ in
             };
           };
         }
+
+        (lib.mkIf cfg.uhid.enable {
+          boot.kernelModules = [ "uhid" ];
+
+          systemd.services.sftcrd.serviceConfig.DeviceAllow = [ "/dev/uhid rw" ];
+
+          services.udev.extraRules = ''
+            KERNEL=="hidraw*", SUBSYSTEM=="hidraw", KERNELS=="0003:1209:5F7C.*", TAG+="uaccess", MODE="0660"
+          '';
+        })
 
         (lib.mkIf (cfg.mode == "pcscd") {
           services.pcscd.readerConfigs = [

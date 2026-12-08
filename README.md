@@ -3,7 +3,7 @@
 [![check](https://github.com/plaflamme/sftcrd/actions/workflows/check.yaml/badge.svg)](https://github.com/plaflamme/sftcrd/actions/workflows/check.yaml)
 [![rustdoc](https://img.shields.io/badge/docs-rustdoc-blue)](https://plaflamme.github.io/sftcrd/rustdoc/index.html)
 
-`sftcrd` (*soft card*) is a pure-Rust software implementation of a [Smart Card](https://en.wikipedia.org/wiki/Smart_card) designed to make testing software that relies on smart cards easier. It connects directly to `pcscd` (Linux) or SmartCardServices (macOS) via a custom PC/SC-Lite [IFD Handler](https://pcsclite.apdu.fr/api/group__IFDHandler.html#details) (`libsftcrd_ifd.so` / `libsftcrd_ifd.dylib`) over a Unix domain socket, or via the [VSmartCard](https://github.com/frankmorgner/vsmartcard) (`vpcd`) TCP protocol on Linux, and can run as a NixOS service, a nix-darwin service, or a standalone binary.
+`sftcrd` (*soft card*) is a pure-Rust software implementation of a [Smart Card](https://en.wikipedia.org/wiki/Smart_card) and FIDO2 authenticator designed to make testing software that relies on smart cards or security keys easier. It connects directly to `pcscd` (Linux) or SmartCardServices (macOS) via a custom PC/SC-Lite [IFD Handler](https://pcsclite.apdu.fr/api/group__IFDHandler.html#details) (`libsftcrd_ifd.so` / `libsftcrd_ifd.dylib`) over a Unix domain socket, via the [VSmartCard](https://github.com/frankmorgner/vsmartcard) (`vpcd`) TCP protocol on Linux, or as a virtual USB HID FIDO2 security key via Linux `/dev/uhid`, and can run as a NixOS service, a nix-darwin service, or a standalone binary.
 
 > [!WARNING]
 > This project makes no guarantees about the correctness of its cryptographic functionalities. Do not use this project for production or physical smart card deployments.
@@ -18,13 +18,18 @@
   - Signature (`sign`), decryption (`decrypt`), and authentication (`aut`) slots
   - `PW1` (user), `RC` (resetting code), and `PW3` (admin) PINs with retry counters
   - `PSO:CDS`, `PSO:DECIPHER`, `INTERNAL AUTHENTICATE`, key generation/import, cardholder metadata, and `TERMINATE DF` / `ACTIVATE FILE` factory reset
+- **FIDO2 (CTAP 2.0 / 2.1) Applet**:
+  - `FIDO_2_0`, `FIDO_2_1_PRE`, and `FIDO_2_1` (`MakeCredential`, `GetAssertion`, `GetNextAssertion`, `GetInfo`, `ClientPIN` v1/v2, `Reset`, `CredentialManagement`, `Selection`, `AuthenticatorConfig`)
+  - COSE signing algorithms: `ES256` (P-256), `EdDSA` (Ed25519), `ES384` (P-384), and `RS256` (RSA-2048)
+  - Extensions: `credProtect`, `hmac-secret`, and `minPinLength`; packed X.509 attestation; discoverable (resident) and non-resident credentials
 - **Supported Key Algorithms**:
   - RSA (`1024`, `2048`, `3072`, `4096`)
   - NIST ECC (`P-256`, `P-384`, `P-521`)
   - `Ed25519` and `X25519`
-- **Multiple PC/SC Transports**:
-  - **Direct `pcscd` (`pcscd`, default)**: Custom PC/SC-Lite IFD Handler v3 shared library (`libsftcrd_ifd.so` on Linux, `libsftcrd_ifd.dylib` on macOS) communicating with `sftcrd pcscd` over a Unix domain socket (with systemd socket activation support on Linux and no `vsmartcard-vpcd` dependency)
-  - **VSmartCard (`vpcd`)**: TCP listener (`sftcrd vpcd`) compatible with `vsmartcard-vpcd` (Linux / NixOS only)
+- **Multiple Transports**:
+  - **Direct `pcscd` (`pcscd`, default)**: Custom PC/SC-Lite IFD Handler v3 shared library (`libsftcrd_ifd.so` on Linux, `libsftcrd_ifd.dylib` on macOS) communicating with `sftcrd pcscd` over a Unix domain socket (with systemd socket activation support on Linux and no `vsmartcard-vpcd` dependency). Exposes PIV, OpenPGP, and FIDO2 (over ISO 7816 APDU, AID `A0000006472F0001`).
+  - **VSmartCard (`vpcd`)**: TCP listener (`sftcrd vpcd`) compatible with `vsmartcard-vpcd` (Linux / NixOS only).
+  - **Linux UHID (`--uhid` / `sftcrd uhid`)**: Virtual USB HID FIDO2 security key (`CTAPHID`, VID `0x1209`, PID `0x5F7C`) via `/dev/uhid`, exposing `/dev/hidraw*` for `libfido2`, OpenSSH (`sk-*`), and WebAuthn clients (Linux / NixOS only; runs alongside `pcscd`/`vpcd` sharing the same FIDO2 state, or standalone).
 - **Declarative Initial State**: Pre-populate keys, certificates, PINs, serial number, and policies from a TOML file, NixOS configuration, or nix-darwin configuration.
 
 > [!NOTE]
@@ -43,6 +48,9 @@ When started without overrides in `--config`:
 | OpenPGP User PIN (`PW1`) | `123456` (3 tries) |
 | OpenPGP Admin PIN (`PW3`) | `12345678` (3 tries) |
 | OpenPGP Resetting Code (`RC`) | Unset (3 tries) |
+| FIDO2 Client PIN | Unset (min length `4`, `8` tries) |
+| FIDO2 AAGUID | `53465443524446328000000000000001` |
+| FIDO2 Resident Credentials / UP | Max `25` / `"accept"` |
 
 ## Getting Started
 
@@ -70,6 +78,7 @@ By default (`mode = "pcscd"`), the module configures `services.pcscd` with `libs
       services.sftcrd = {
         enable = true;
         # mode = "pcscd"; # default (direct pcscd over Unix socket); or "vpcd" for VSmartCard TCP
+        # uhid.enable = true; # also expose FIDO2 as a virtual USB HID device (/dev/hidraw*)
 
         # Optionally configure the card's initial state
         config = {
@@ -89,6 +98,10 @@ By default (`mode = "pcscd"`), the module configures `services.pcscd` with `libs
             name = "Doe<<Jane";
             slots.sign.key = "ed25519";
           };
+
+          fido = {
+            pin = "123456";
+          };
         };
       };
     };
@@ -97,6 +110,8 @@ By default (`mode = "pcscd"`), the module configures `services.pcscd` with `libs
 ```
 
 To use the VSmartCard TCP transport instead, set `services.sftcrd.mode = "vpcd";` (which enables `services.vsmartcard-vpcd` and configures `sftcrd vpcd`).
+
+To also expose the FIDO2 authenticator as a virtual USB HID device (`/dev/hidraw*`) for `libfido2` and OpenSSH `sk-*` keys, set `services.sftcrd.uhid.enable = true;`. This loads the `uhid` kernel module, passes `--uhid` to `sftcrd`, starts `sftcrd.service` at boot, and installs a udev rule (`TAG+="uaccess"`, `MODE="0660"`) for the virtual device.
 
 Refer to the [NixOS / nix-darwin module options](https://plaflamme.github.io/sftcrd/options.html) and the [configuration reference](https://plaflamme.github.io/sftcrd/config.html) for all available settings.
 
@@ -169,23 +184,27 @@ Enable `services.sftcrd` in your [nix-darwin](https://github.com/nix-darwin/nix-
 ```
 
 > [!NOTE]
-> `vpcd` mode is Linux/NixOS-only; `darwinModules.sftcrd` always uses the direct IFD handler (`sftcrd pcscd`) registered via `/etc/reader.conf`. See the [module options](https://plaflamme.github.io/sftcrd/options.html) for Darwin-specific settings (`bundlePath`).
+> `vpcd` and `uhid` modes are Linux/NixOS-only; `darwinModules.sftcrd` always uses the direct IFD handler (`sftcrd pcscd`) registered via `/etc/reader.conf`, which exposes PIV, OpenPGP, and FIDO2 over PC/SC APDU. See the [module options](https://plaflamme.github.io/sftcrd/options.html) for Darwin-specific settings (`bundlePath`).
 
 ### Standalone CLI
 
-`sftcrd` exposes two transport subcommands:
+`sftcrd` exposes three transport subcommands:
 
-- **`sftcrd pcscd`**: Listens on a Unix domain socket (or uses systemd socket activation via `LISTEN_PID` / `LISTEN_FDS`) for `libsftcrd_ifd.so` connections.
+- **`sftcrd pcscd`**: Listens on a Unix domain socket (or uses systemd socket activation via `LISTEN_PID` / `LISTEN_FDS`) for `libsftcrd_ifd.so` / `libsftcrd_ifd.dylib` connections.
 - **`sftcrd vpcd`**: Listens on a TCP socket for `vsmartcard-vpcd` (configured in connect mode).
+- **`sftcrd uhid`** *(Linux only)*: Exposes the FIDO2 authenticator as a standalone virtual USB HID device via `/dev/uhid`.
 
 Run directly with Nix or Cargo:
 
 ```bash
-# Direct pcscd (Unix socket) mode:
+# Direct pcscd (Unix socket) mode (add --uhid on Linux for virtual USB HID FIDO2):
 nix run github:plaflamme/sftcrd -- pcscd --socket /run/sftcrd/sftcrd.sock --config ./card.toml
 
 # VSmartCard (vpcd TCP) mode:
 nix run github:plaflamme/sftcrd -- vpcd --host 127.0.0.1 --port 35963 --config ./card.toml
+
+# Standalone Linux UHID FIDO2 mode:
+nix run github:plaflamme/sftcrd -- uhid --config ./card.toml
 
 # Or inside the repo devShell:
 cargo run -p sftcrd -- pcscd --socket /tmp/sftcrd.sock --config ./card.toml
@@ -199,9 +218,13 @@ Available CLI options:
   - `RUST_LOG`: Controls log verbosity via `tracing` (default: `info`, e.g. `RUST_LOG=trace` to inspect APDUs)
 - `sftcrd pcscd`:
   - `--socket <PATH>`: Unix domain socket path to bind (default: `/run/sftcrd/sftcrd.sock` on Linux, `/var/run/sftcrd/sftcrd.sock` on macOS; ignored when systemd socket activation is active)
+  - `--uhid` *(Linux only)*: Also expose the FIDO2 authenticator as a virtual USB HID device via `/dev/uhid`
 - `sftcrd vpcd`:
   - `--host <HOST>`: Host address to bind the TCP listener on (default: `127.0.0.1`)
   - `--port <PORT>`: TCP port to listen on for `vpcd` connections (default: `35963`)
+  - `--uhid` *(Linux only)*: Also expose the FIDO2 authenticator as a virtual USB HID device via `/dev/uhid`
+- `sftcrd uhid` *(Linux only)*:
+  - Runs the standalone `/dev/uhid` FIDO2 CTAPHID transport without a PC/SC listener
 
 ## Development & Testing
 
