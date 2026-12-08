@@ -29,7 +29,7 @@ jobs:
           nix_path: nixpkgs=channel:nixos-unstable
           extra_nix_config: |
             experimental-features = nix-command flakes
-      - uses: cachix/cachix-action@v17
+      - uses: cachix/cachix-action@v18
         with:
           name: sftcrd
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
@@ -50,7 +50,7 @@ jobs:
             cp -L result-deb/*.deb dist/
           fi
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-artifacts-${{ matrix.system }}
           path: dist/*
@@ -74,7 +74,7 @@ jobs:
     runs-on: ${{ matrix.runs-on }}
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-artifacts-${{ matrix.system }}
           path: dist
@@ -233,7 +233,7 @@ jobs:
           nix_path: nixpkgs=channel:nixos-unstable
           extra_nix_config: |
             experimental-features = nix-command flakes
-      - uses: cachix/cachix-action@v17
+      - uses: cachix/cachix-action@v18
         with:
           name: sftcrd
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
