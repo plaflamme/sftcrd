@@ -43,6 +43,11 @@ let
                     log-level = "trace";
                   };
 
+                  services.journald.settings.Journal = {
+                    RateLimitIntervalSec = "0";
+                    RateLimitBurst = 0;
+                  };
+
                   environment.systemPackages = [
                     pkgs.openssl
                     keyroostctl
@@ -51,31 +56,56 @@ let
                 };
             };
 
-            testScript = pkgs.lib.mkBefore ''
-              start_all()
-              host.wait_for_unit("pcscd.socket")
-              host.wait_for_unit("sftcrd.service")
+            testScript = pkgs.lib.mkMerge [
+              (pkgs.lib.mkBefore ''
+                _test_passed = False
+                _orig_release = host.release
 
-              def keyroostctl(
-                  args,
-                  pin="123456",
-                  mgmt="010203040506070801020304050607080102030405060708",
-                  admin_pin="12345678",
-                  **kwargs,
-              ):
-                  env_parts = []
-                  if pin:
-                      env_parts.append(f"PIN={pin}")
-                  if mgmt:
-                      env_parts.append(f"MGMT={mgmt}")
-                  if admin_pin:
-                      env_parts.append(f"ADMIN_PIN={admin_pin}")
-                  for key, value in kwargs.items():
-                      env_parts.append(f"{key}={value}")
-                  env_str = " ".join(env_parts) + " " if env_parts else ""
-                  cmd = f"{env_str}keyroostctl {args}"
-                  return host.succeed(cmd)
-            '';
+                def _flush_logs_and_release():
+                    if not _test_passed:
+                        try:
+                            host.execute("journalctl --sync")
+                            _, logs = host.execute("journalctl -u sftcrd -u pcscd -b --no-pager -o short-precise")
+                            print("=== journalctl (sftcrd, pcscd) ===")
+                            print(logs)
+                            _, scd_logs = host.execute("cat /tmp/scdaemon.log 2>/dev/null || true")
+                            if scd_logs.strip():
+                                print("=== /tmp/scdaemon.log ===")
+                                print(scd_logs)
+                        except Exception as exc:
+                            print(f"Warning: failed to flush logs on failure: {exc}")
+                    _orig_release()
+
+                host.release = _flush_logs_and_release
+
+                start_all()
+                host.wait_for_unit("pcscd.socket")
+                host.wait_for_unit("sftcrd.service")
+
+                def keyroostctl(
+                    args,
+                    pin="123456",
+                    mgmt="010203040506070801020304050607080102030405060708",
+                    admin_pin="12345678",
+                    **kwargs,
+                ):
+                    env_parts = []
+                    if pin:
+                        env_parts.append(f"PIN={pin}")
+                    if mgmt:
+                        env_parts.append(f"MGMT={mgmt}")
+                    if admin_pin:
+                        env_parts.append(f"ADMIN_PIN={admin_pin}")
+                    for key, value in kwargs.items():
+                        env_parts.append(f"{key}={value}")
+                    env_str = " ".join(env_parts) + " " if env_parts else ""
+                    cmd = f"{env_str}keyroostctl {args}"
+                    return host.succeed(cmd)
+              '')
+              (pkgs.lib.mkAfter ''
+                _test_passed = True
+              '')
+            ];
           };
         })
         testNames

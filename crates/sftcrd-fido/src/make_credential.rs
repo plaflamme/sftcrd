@@ -15,7 +15,7 @@ use crate::credential::{
     PublicKeyCredentialDescriptor, PublicKeyCredentialParameters, RpEntity, RpIdHash, UserEntity,
     build_auth_data,
 };
-use crate::fido::{Aaguid, UserPresencePolicy};
+use crate::fido::{Aaguid, FidoApplet, UserPresencePolicy};
 use crate::pin::{PinPermissions, PinProtocol, PinState};
 use crate::status::{CtapResult, CtapStatus};
 
@@ -110,9 +110,25 @@ struct MakeCredentialContext<'a> {
     credentials: &'a mut CredentialStore,
 }
 
-/// Dispatch a CTAP2 `authenticatorMakeCredential` (`0x01`) request.
+impl FidoApplet {
+    /// Dispatch a CTAP2 `authenticatorMakeCredential` (`0x01`) request.
+    pub(crate) fn handle_make_credential(&mut self, params: &[u8]) -> CtapResult<Vec<u8>> {
+        self.pending.clear();
+        handle_make_credential(
+            params,
+            self.aaguid,
+            &self.attestation,
+            self.up_policy,
+            &self.wrapping_secret,
+            &self.pin,
+            self.always_uv,
+            &mut self.credentials,
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn handle_make_credential(
+fn handle_make_credential(
     params: &[u8],
     aaguid: Aaguid,
     attestation: &Attestation,

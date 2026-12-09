@@ -5,6 +5,7 @@ use serde_indexed::DeserializeIndexed;
 use serde_repr::Deserialize_repr;
 
 use crate::cbor;
+use crate::fido::FidoApplet;
 use crate::pin::{PinPermissions, PinProtocol, PinState};
 use crate::status::{CtapResult, CtapStatus};
 
@@ -45,8 +46,15 @@ struct SetMinPinLengthParams {
     force_change_pin: Option<bool>,
 }
 
-/// Dispatch a CTAP 2.1 `authenticatorConfig` (`0x0D`) request.
-pub(crate) fn handle_authenticator_config(
+impl FidoApplet {
+    /// Dispatch a CTAP 2.1 `authenticatorConfig` (`0x0D`) request.
+    pub(crate) fn handle_authenticator_config(&mut self, params: &[u8]) -> CtapResult<()> {
+        self.pending.clear();
+        handle_authenticator_config(params, &mut self.pin, &mut self.always_uv)
+    }
+}
+
+fn handle_authenticator_config(
     params: &[u8],
     pin: &mut PinState,
     always_uv: &mut bool,

@@ -13,7 +13,8 @@ use crate::credential::{
     AuthDataFlags, Credential, CredentialId, CredentialStore, PublicKeyCredentialDescriptor,
     RpIdHash, UserEntity, build_auth_data,
 };
-use crate::fido::UserPresencePolicy;
+use crate::fido::{FidoApplet, UserPresencePolicy};
+use crate::pending::PendingOperation;
 use crate::pin::{PinPermissions, PinProtocol, PinState, SharedSecret, hmac_sha256};
 use crate::status::{CtapResult, CtapStatus};
 
@@ -133,17 +134,45 @@ enum MatchedCredential {
     Wrapped(Box<Credential>),
 }
 
-/// Dispatch a CTAP2 `authenticatorGetAssertion` (`0x02`) request.
+impl FidoApplet {
+    /// Dispatch a CTAP2 `authenticatorGetAssertion` (`0x02`) request.
+    pub(crate) fn handle_get_assertion(&mut self, params: &[u8]) -> CtapResult<Vec<u8>> {
+        self.pending.clear();
+        let (first, remaining) = handle_get_assertion(
+            params,
+            self.up_policy,
+            &self.wrapping_secret,
+            &self.pin,
+            self.always_uv,
+            &mut self.credentials,
+        )?;
+        self.pending = remaining.map_or(PendingOperation::Idle, PendingOperation::Assertions);
+        Ok(first)
+    }
+
+    /// Dispatch a CTAP2 `authenticatorGetNextAssertion` (`0x08`) request.
+    pub(crate) fn handle_get_next_assertion(&mut self, params: &[u8]) -> CtapResult<Vec<u8>> {
+        let PendingOperation::Assertions(queue) = &mut self.pending else {
+            self.pending.clear();
+            return Err(CtapStatus::NotAllowed);
+        };
+        let result = handle_get_next_assertion(params, queue);
+        if queue.is_empty() {
+            self.pending.clear();
+        }
+        result
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn handle_get_assertion(
+fn handle_get_assertion(
     params: &[u8],
     up_policy: UserPresencePolicy,
     wrapping_secret: &[u8; 32],
     pin: &PinState,
     always_uv: bool,
     credentials: &mut CredentialStore,
-    pending_assertions: &mut Option<PendingAssertions>,
-) -> CtapResult<Vec<u8>> {
+) -> CtapResult<(Vec<u8>, Option<PendingAssertions>)> {
     let req: GetAssertionRequest = cbor::decode(params)?;
 
     if req.client_data_hash.len() != CLIENT_DATA_HASH_LEN {
@@ -224,28 +253,18 @@ pub(crate) fn handle_get_assertion(
     let first = encoded_assertions
         .pop_front()
         .ok_or(CtapStatus::NoCredentials)?;
-    *pending_assertions = PendingAssertions::from_queue(encoded_assertions);
-    Ok(first)
+    Ok((first, PendingAssertions::from_queue(encoded_assertions)))
 }
 
-/// Dispatch a CTAP2 `authenticatorGetNextAssertion` (`0x08`) request.
-pub(crate) fn handle_get_next_assertion(
+fn handle_get_next_assertion(
     params: &[u8],
-    pending_assertions: &mut Option<PendingAssertions>,
+    queue: &mut PendingAssertions,
 ) -> CtapResult<Vec<u8>> {
     if !params.is_empty() {
         return Err(CtapStatus::InvalidLength);
     }
     tracing::debug!("ctap2 authenticatorGetNextAssertion");
-
-    let queue = pending_assertions
-        .as_mut()
-        .ok_or(CtapStatus::NotAllowed)?;
-    let next = queue.pop_next().ok_or(CtapStatus::NotAllowed)?;
-    if queue.is_empty() {
-        *pending_assertions = None;
-    }
-    Ok(next)
+    queue.pop_next().ok_or(CtapStatus::NotAllowed)
 }
 
 fn validate_options(options: Option<&GetAssertionOptions>) -> CtapResult<bool> {

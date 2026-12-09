@@ -36,7 +36,10 @@
     pgp_info = json.loads(keyroostctl("openpgp info --json"))
     assert pgp_info["serial"] == "0000A8CA", f"Unexpected PGP serial: {pgp_info}"
 
-    host.succeed("mkdir -p /root/.gnupg && chmod 700 /root/.gnupg && echo disable-ccid > /root/.gnupg/scdaemon.conf")
+    host.succeed(
+        "mkdir -p /root/.gnupg && chmod 700 /root/.gnupg && "
+        "printf 'disable-ccid\ndebug-level guru\nlog-file /tmp/scdaemon.log\n' > /root/.gnupg/scdaemon.conf"
+    )
     card_status = host.succeed("gpg --card-status")
     assert "Jane Doe" in card_status, f"Missing cardholder name in:\n{card_status}"
 

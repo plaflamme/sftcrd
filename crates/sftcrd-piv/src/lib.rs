@@ -43,7 +43,7 @@ pub use sftcrd_apdu::{Response, Trace, YubicoInstruction};
 /// Owns the card's state — the application PIN and PUK with their retry
 /// counters, the management (9B) key, the per-slot private key material and
 /// certificates, the CHUID, the admin data, and the applet version/serial —
-/// and answers host APDUs through [`PivApplet::process`].
+/// and answers host APDUs through [`apdu_app::App`].
 ///
 /// The state implemented so far is the response tail plus the PIN and PUK
 /// (values, retry counters, verified flags), fresh per instance — one
@@ -157,7 +157,8 @@ impl PivApplet {
 
     /// The applet's entry point: dispatch a received host APDU to its
     /// instruction handler.
-    pub fn process(&mut self, apdu: &[u8]) -> Response {
+    #[cfg(test)]
+    pub(crate) fn process(&mut self, apdu: &[u8]) -> Response {
         let command = match CommandView::try_from(apdu) {
             Ok(command) => command,
             Err(
@@ -175,7 +176,7 @@ impl PivApplet {
         self.process_command(&command)
     }
 
-    pub fn process_command(&mut self, command: &CommandView<'_>) -> Response {
+    pub(crate) fn process_command(&mut self, command: &CommandView<'_>) -> Response {
         if command.class().chain().not_the_last() {
             return iso7816::Status::ClaNotSupported.into();
         }
