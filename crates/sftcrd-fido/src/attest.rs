@@ -4,8 +4,11 @@ use core::fmt;
 use std::str::FromStr as _;
 use std::time::Duration;
 
+use ecdsa::SignatureEncoding as _;
+use ecdsa::signature::hazmat::PrehashSigner as _;
 use elliptic_curve::Generate as _;
 use sftcrd_key::SlotKey;
+use sha2::{Digest as _, Sha256};
 use x509_cert::builder::{Builder as _, CertificateBuilder, Profile};
 use x509_cert::der::asn1::OctetString;
 use x509_cert::der::Encode as _;
@@ -15,6 +18,7 @@ use x509_cert::spki::ObjectIdentifier;
 use x509_cert::time::Validity;
 
 use crate::fido::Aaguid;
+use crate::status::{CtapResult, CtapStatus};
 
 /// FIDO `id-fido-gen-ce-aaguid` X.509 extension OID (`1.3.6.1.4.1.45724.1.1.4`).
 const OID_FIDO_AAGUID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.45724.1.1.4");
@@ -102,11 +106,15 @@ impl Attestation {
         &self.cert
     }
 
-    /// Access the P-256 attestation secret key for signing attestation statements.
-    #[must_use]
-    #[allow(dead_code)] // Used by upcoming MakeCredential packed attestation.
-    pub(crate) fn secret_key(&self) -> &elliptic_curve::SecretKey<p256::NistP256> {
-        &self.secret_key
+    /// Sign `message` (`authData || clientDataHash`) with the P-256 attestation key
+    /// using ECDSA SHA-256, returning an ASN.1 DER-encoded signature for packed attestation.
+    pub(crate) fn sign_packed(&self, message: &[u8]) -> CtapResult<Vec<u8>> {
+        let digest = Sha256::digest(message);
+        let signing = ecdsa::SigningKey::<p256::NistP256>::from(&self.secret_key);
+        let sig: ecdsa::Signature<p256::NistP256> = signing
+            .sign_prehash(&digest)
+            .map_err(|_| CtapStatus::Other)?;
+        Ok(sig.to_der().to_vec())
     }
 }
 

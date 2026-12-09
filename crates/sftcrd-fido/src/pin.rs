@@ -130,7 +130,7 @@ impl<'de> Deserialize<'de> for PinPermissions {
 }
 
 /// Protocol-bound ECDH shared secret encapsulating v1 and v2 crypto primitives.
-enum SharedSecret {
+pub(crate) enum SharedSecret {
     V1 {
         key: Zeroizing<[u8; 32]>,
     },
@@ -141,7 +141,7 @@ enum SharedSecret {
 }
 
 impl SharedSecret {
-    fn derive(protocol: PinProtocol, ecdh_z: &[u8]) -> CtapResult<Self> {
+    pub(crate) fn derive(protocol: PinProtocol, ecdh_z: &[u8]) -> CtapResult<Self> {
         match protocol {
             PinProtocol::V1 => {
                 let mut key = Zeroizing::new([0u8; 32]);
@@ -161,7 +161,7 @@ impl SharedSecret {
         }
     }
 
-    fn encrypt(&self, plaintext: &[u8]) -> CtapResult<Vec<u8>> {
+    pub(crate) fn encrypt(&self, plaintext: &[u8]) -> CtapResult<Vec<u8>> {
         if plaintext.is_empty() || !plaintext.len().is_multiple_of(AES_BLOCK_LEN) {
             return Err(CtapStatus::InvalidParameter);
         }
@@ -184,7 +184,7 @@ impl SharedSecret {
         }
     }
 
-    fn decrypt(&self, ciphertext: &[u8]) -> CtapResult<Zeroizing<Vec<u8>>> {
+    pub(crate) fn decrypt(&self, ciphertext: &[u8]) -> CtapResult<Zeroizing<Vec<u8>>> {
         if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(AES_BLOCK_LEN) {
             return Err(CtapStatus::InvalidParameter);
         }
@@ -214,14 +214,14 @@ impl SharedSecret {
         }
     }
 
-    fn authenticate(&self, message: &[u8]) -> Vec<u8> {
+    pub(crate) fn authenticate(&self, message: &[u8]) -> Vec<u8> {
         match self {
             Self::V1 { key } => hmac_sha256(key.as_ref(), message)[..16].to_vec(),
             Self::V2 { hmac_key, .. } => hmac_sha256(hmac_key.as_ref(), message).to_vec(),
         }
     }
 
-    fn verify(&self, message: &[u8], param: &[u8]) -> bool {
+    pub(crate) fn verify(&self, message: &[u8], param: &[u8]) -> bool {
         let expected = self.authenticate(message);
         expected.as_slice().ct_eq(param).into()
     }
@@ -353,7 +353,6 @@ impl PinState {
     }
 
     /// Return the RP IDs permitted to query the `minPinLength` extension.
-    #[allow(dead_code)] // Consumed by MakeCredential.
     pub(crate) fn min_pin_length_rp_ids(&self) -> &[String] {
         &self.min_pin_length_rp_ids
     }
@@ -596,12 +595,13 @@ impl PinState {
         Ok(())
     }
 
-    fn derive_shared_secret(
+    /// Derive a protocol-bound [`SharedSecret`] from a peer `COSE_Key` using the
+    /// authenticator's current key-agreement key.
+    pub(crate) fn derive_shared_secret_from_cose(
         &self,
         protocol: PinProtocol,
-        key_agreement: Option<&CoseKey>,
+        peer_cose: &CoseKey,
     ) -> CtapResult<SharedSecret> {
-        let peer_cose = key_agreement.ok_or(CtapStatus::MissingParameter)?;
         if peer_cose.alg != CoseAlg::EcdhEsHkdf256 {
             return Err(CtapStatus::InvalidParameter);
         }
@@ -614,6 +614,15 @@ impl PinState {
                 .map_err(|_| CtapStatus::InvalidParameter)?,
         );
         SharedSecret::derive(protocol, &z)
+    }
+
+    fn derive_shared_secret(
+        &self,
+        protocol: PinProtocol,
+        key_agreement: Option<&CoseKey>,
+    ) -> CtapResult<SharedSecret> {
+        let peer_cose = key_agreement.ok_or(CtapStatus::MissingParameter)?;
+        self.derive_shared_secret_from_cose(protocol, peer_cose)
     }
 
     fn verify_pin_hash_enc(
@@ -674,7 +683,7 @@ fn generate_key_agreement_key() -> SlotKey {
     SlotKey::generate(KeyAlg::P256).expect("ephemeral P-256 key agreement generation")
 }
 
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC-SHA-256 accepts any key length");
     mac.update(message);
     mac.finalize().into_bytes().into()

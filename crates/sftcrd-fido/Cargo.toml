@@ -15,6 +15,7 @@ hkdf = { workspace = true }
 hmac = { workspace = true }
 p256 = { workspace = true }
 rand = { workspace = true }
+rsa = { workspace = true }
 serde = { workspace = true }
 serde-indexed = { workspace = true }
 serde_bytes = { workspace = true }
@@ -25,6 +26,10 @@ subtle = { workspace = true }
 tracing = { workspace = true }
 x509-cert = { workspace = true }
 zeroize = { workspace = true }
+
+[dev-dependencies]
+ed25519-dalek = { workspace = true }
+p384 = { workspace = true }
 
 [lints]
 workspace = true

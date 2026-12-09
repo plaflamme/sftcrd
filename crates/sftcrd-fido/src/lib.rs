@@ -12,7 +12,10 @@ mod attest;
 mod auth_config;
 mod cbor;
 mod cose;
+mod credential;
 mod fido;
+mod get_assertion;
+mod make_credential;
 mod pin;
 mod status;
 

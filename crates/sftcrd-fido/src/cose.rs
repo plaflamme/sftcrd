@@ -13,7 +13,6 @@ use sftcrd_key::{KeyAlg, PublicKey, RsaBits, SlotKey};
 use crate::cbor;
 use crate::status::{CtapResult, CtapStatus};
 
-#[allow(dead_code)] // Used by CoseKey Serialize/Deserialize in upcoming PIN/credential modules.
 mod labels {
     pub(super) const KTY: i32 = 1;
     pub(super) const ALG: i32 = 3;
@@ -82,7 +81,6 @@ impl CoseAlg {
 
     /// Map this COSE algorithm to the corresponding [`sftcrd_key::KeyAlg`].
     #[must_use]
-    #[allow(dead_code)] // Used by upcoming MakeCredential / ClientPIN modules.
     pub(crate) const fn to_key_alg(self) -> KeyAlg {
         match self {
             Self::Es256 | Self::EcdhEsHkdf256 => KeyAlg::P256,
@@ -95,15 +93,14 @@ impl CoseAlg {
 
 /// Typed representation of a `COSE_Key` pairing a [`CoseAlg`] with its [`PublicKey`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // Consumed by MakeCredential, ClientPIN, and unit tests.
 pub(crate) struct CoseKey {
     pub(crate) alg: CoseAlg,
     pub(crate) public_key: PublicKey,
 }
 
-#[allow(dead_code)] // Consumed by MakeCredential, ClientPIN, and unit tests.
 impl CoseKey {
     /// Construct a [`CoseKey`] from a [`SlotKey`], inferring the default signing [`CoseAlg`].
+    #[cfg(test)]
     pub(crate) fn from_slot_key(key: &SlotKey) -> CtapResult<Self> {
         let alg = match key.alg() {
             KeyAlg::P256 => CoseAlg::Es256,
@@ -151,6 +148,7 @@ impl CoseKey {
     }
 
     /// Decode a `COSE_Key` from canonical CBOR bytes.
+    #[cfg(test)]
     pub(crate) fn from_cbor_bytes(bytes: &[u8]) -> CtapResult<Self> {
         cbor::decode(bytes)
     }
@@ -194,7 +192,6 @@ impl Serialize for CoseKey {
     }
 }
 
-#[allow(dead_code)] // Used by CoseKey Serialize in upcoming PIN/credential modules.
 fn serialize_ec2<S: Serializer>(
     serializer: S,
     alg: CoseAlg,
@@ -290,7 +287,6 @@ impl<'de> Deserialize<'de> for CoseKey {
     }
 }
 
-#[allow(dead_code)] // Used by CoseKey Deserialize in upcoming PIN/credential modules.
 fn value_as_i32<E: de::Error>(value: &Value) -> Result<i32, E> {
     match value {
         Value::Integer(int) => {
@@ -303,7 +299,6 @@ fn value_as_i32<E: de::Error>(value: &Value) -> Result<i32, E> {
     }
 }
 
-#[allow(dead_code)] // Used by CoseKey Deserialize in upcoming PIN/credential modules.
 fn decode_ec2<E: de::Error>(
     alg: CoseAlg,
     expected_crv: i32,
