@@ -16,15 +16,15 @@ mod config;
 mod cose;
 mod cred_mgmt;
 mod credential;
+mod error;
 mod fido;
 mod get_assertion;
 mod make_credential;
 mod pin;
 mod status;
 
+pub(crate) use error::Error;
+
 pub use apdu::SharedFidoApplet;
-pub use attest::{Attestation, AttestationError};
 pub use config::{AttestationConfig, ConfigError, CredentialConfig, FidoConfig};
-pub use cose::CoseAlg;
-pub use fido::{Aaguid, FidoApplet, UserPresencePolicy, VendorHandler};
-pub use status::CtapStatus;
+pub use fido::{FidoApplet, UserPresencePolicy};

@@ -224,8 +224,7 @@ impl FidoApplet {
 
         let attestation = match &config.attestation {
             Some(att_cfg) => parse_attestation(att_cfg)?,
-            None => Attestation::generate(aaguid)
-                .map_err(|e| ConfigError::CertError(e.to_string()))?,
+            None => Attestation::generate(aaguid)?,
         };
 
         let max_resident = match config.max_resident_credentials {
@@ -339,14 +338,7 @@ fn parse_attestation(cfg: &AttestationConfig) -> Result<Attestation, ConfigError
     let cert = x509_cert::Certificate::from_der(&cert_der)
         .map_err(|e| ConfigError::CertError(format!("invalid attestation certificate DER: {e}")))?;
 
-    Attestation::from_parts(key, cert).map_err(|e| match e {
-        crate::attest::AttestationError::UnsupportedKeyAlgorithm => {
-            ConfigError::KeyError(e.to_string())
-        }
-        crate::attest::AttestationError::CertificateGeneration(_) => {
-            ConfigError::CertError(e.to_string())
-        }
-    })
+    Ok(Attestation::from_parts(key, cert)?)
 }
 
 fn parse_user_id(spec: &str) -> Result<Vec<u8>, ConfigError> {

@@ -38,7 +38,7 @@ const ED25519_KEY_LEN: usize = 32;
 /// COSE algorithm identifier (IANA COSE Algorithms registry).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize_repr, Deserialize_repr)]
 #[repr(i32)]
-pub enum CoseAlg {
+pub(crate) enum CoseAlg {
     /// ECDSA w/ SHA-256 over NIST P-256 (`-7`).
     Es256 = -7,
     /// `EdDSA` over Ed25519 (`-8`).
@@ -61,14 +61,15 @@ impl CoseAlg {
     ];
 
     /// Return the IANA COSE numeric identifier.
+    #[cfg(test)]
     #[must_use]
-    pub const fn as_i32(self) -> i32 {
+    pub(crate) const fn as_i32(self) -> i32 {
         self as i32
     }
 
     /// Parse an IANA COSE numeric identifier.
     #[must_use]
-    pub const fn from_i32(value: i32) -> Option<Self> {
+    pub(crate) const fn from_i32(value: i32) -> Option<Self> {
         match value {
             -7 => Some(Self::Es256),
             -8 => Some(Self::EdDsa),
