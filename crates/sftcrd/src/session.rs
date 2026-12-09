@@ -5,6 +5,7 @@ use std::io;
 
 use apdu_dispatch::dispatch::ApduDispatch;
 use apdu_dispatch::interchanges::{Channel, Data, Requester, SIZE as MAX_APDU_LEN};
+use sftcrd_fido::SharedFidoApplet;
 use sftcrd_pgp::PgpApplet;
 use sftcrd_piv::PivApplet;
 use tracing::{debug, trace};
@@ -71,21 +72,23 @@ impl CardChannels {
         atr: &'a [u8],
         piv_applet: &'a mut PivApplet,
         pgp_applet: &'a mut PgpApplet,
+        fido_applet: &'a mut SharedFidoApplet,
     ) -> io::Result<CardSession<'a>> {
-        CardSession::new(self, atr, piv_applet, pgp_applet)
+        CardSession::new(self, atr, piv_applet, pgp_applet, fido_applet)
     }
 }
 
 /// Transport-agnostic smartcard session for a single client connection.
 ///
-/// Manages power state, ATR storage, and APDU routing to [`PivApplet`] and
-/// [`PgpApplet`] via `apdu-dispatch`, without any dependency on TCP or
-/// `VSmartCard` framing.
+/// Manages power state, ATR storage, and APDU routing to [`PivApplet`],
+/// [`PgpApplet`], and [`SharedFidoApplet`] via `apdu-dispatch`, without any
+/// dependency on TCP or `VSmartCard` framing.
 pub struct CardSession<'a> {
     power_on: bool,
     atr: &'a [u8],
     piv_applet: &'a mut PivApplet,
     pgp_applet: &'a mut PgpApplet,
+    fido_applet: &'a mut SharedFidoApplet,
     contact_requester: Requester<'a>,
     dispatch: ApduDispatch<'a>,
 }
@@ -102,6 +105,7 @@ impl<'a> CardSession<'a> {
         atr: &'a [u8],
         piv_applet: &'a mut PivApplet,
         pgp_applet: &'a mut PgpApplet,
+        fido_applet: &'a mut SharedFidoApplet,
     ) -> io::Result<Self> {
         let Some((contact_requester, contact_rp)) = channels.contact.split() else {
             return Err(io::Error::other("cannot create contact channel"));
@@ -116,6 +120,7 @@ impl<'a> CardSession<'a> {
             atr,
             piv_applet,
             pgp_applet,
+            fido_applet,
             contact_requester,
             dispatch,
         })
@@ -130,12 +135,14 @@ impl<'a> CardSession<'a> {
     /// Power off the card.
     pub fn power_off(&mut self) {
         self.power_on = false;
+        self.fido_applet.power_cycle();
         debug!("power off");
     }
 
     /// Reset the card and ensure it is powered on.
     pub fn reset(&mut self) {
         self.power_on = true;
+        self.fido_applet.power_cycle();
         debug!("reset");
     }
 
@@ -180,7 +187,10 @@ impl<'a> CardSession<'a> {
             )));
         }
 
-        let response = match self.dispatch.poll(&mut [self.piv_applet, self.pgp_applet]) {
+        let response = match self
+            .dispatch
+            .poll(&mut [self.piv_applet, self.pgp_applet, self.fido_applet])
+        {
             Some(iso7816::Interface::Contact) => self.contact_requester.take_response(),
             Some(iso7816::Interface::Contactless) => unreachable!("contactless is unused"),
             None => None,
@@ -202,14 +212,22 @@ mod tests {
     const OPENPGP_SELECT: &[u8] = &[
         0x00, 0xA4, 0x04, 0x00, 0x06, 0xD2, 0x76, 0x00, 0x01, 0x24, 0x01,
     ];
+    const FIDO_SELECT: &[u8] = &[
+        0x00, 0xA4, 0x04, 0x00, 0x08, 0xA0, 0x00, 0x00, 0x06, 0x47, 0x2F, 0x00, 0x01, 0x00,
+    ];
+    /// Extended-length `NFCCTAP_MSG` carrying `authenticatorGetInfo` (`0x04`).
+    const FIDO_GET_INFO: &[u8] = &[0x80, 0x10, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04, 0x00, 0x00];
 
     #[test]
     fn power_state_and_atr() {
         let atr = [0x3B, 0xFD, 0x13];
         let mut piv = PivApplet::new();
         let mut pgp = PgpApplet::new();
+        let mut fido = SharedFidoApplet::default();
         let mut channels = CardChannels::new();
-        let mut session = channels.session(&atr, &mut piv, &mut pgp).expect("create session");
+        let mut session = channels
+            .session(&atr, &mut piv, &mut pgp, &mut fido)
+            .expect("create session");
 
         assert_eq!(session.atr(), &atr);
         assert!(!session.is_powered_on());
@@ -235,6 +253,19 @@ mod tests {
             .expect("response APDU");
         assert!(resp.ends_with(&SW_OK), "PGP select failed: {resp:02X?}");
 
+        let resp = session
+            .transmit(FIDO_SELECT)
+            .expect("FIDO select")
+            .expect("response APDU");
+        assert_eq!(resp, [b"FIDO_2_0".as_slice(), &SW_OK].concat());
+
+        let info = session
+            .transmit(FIDO_GET_INFO)
+            .expect("FIDO GetInfo")
+            .expect("response APDU");
+        assert!(info.ends_with(&SW_OK), "GetInfo failed: {info:02X?}");
+        assert_eq!(info[0], 0x00, "CTAP2 status must be OK");
+
         session.power_off();
         assert!(!session.is_powered_on());
         assert_eq!(
@@ -247,8 +278,11 @@ mod tests {
     fn rejects_oversized_apdu() {
         let mut piv = PivApplet::new();
         let mut pgp = PgpApplet::new();
+        let mut fido = SharedFidoApplet::default();
         let mut channels = CardChannels::new();
-        let mut session = channels.session(&[0x3B], &mut piv, &mut pgp).expect("create session");
+        let mut session = channels
+            .session(&[0x3B], &mut piv, &mut pgp, &mut fido)
+            .expect("create session");
         session.power_on();
 
         let oversized = vec![0u8; MAX_APDU_LEN + 1];
@@ -266,10 +300,14 @@ mod tests {
         let atr = [0x3B, 0xFD, 0x13];
         let mut piv = PivApplet::new();
         let mut pgp = PgpApplet::new();
+        let mut fido = SharedFidoApplet::default();
+        let fido_handle = fido.clone();
 
         {
             let mut channels = CardChannels::new();
-            let mut session = channels.session(&atr, &mut piv, &mut pgp).expect("session 1");
+            let mut session = channels
+                .session(&atr, &mut piv, &mut pgp, &mut fido)
+                .expect("session 1");
             session.power_on();
 
             let resp = session
@@ -282,11 +320,32 @@ mod tests {
                 .expect("change_reference apdu");
             let resp = session.transmit(&change_pin).expect("change pin").expect("response");
             assert_eq!(resp, SW_OK);
+
+            // Switch to FIDO2 and mutate state via authenticatorReset (re-randomizes wrapping key)
+            // or directly verify shared state via a cloned SharedFidoApplet handle.
+            let resp = session
+                .transmit(FIDO_SELECT)
+                .expect("FIDO select")
+                .expect("response");
+            assert_eq!(resp, [b"FIDO_2_0".as_slice(), &SW_OK].concat());
+
+            // Update UP policy on the shared handle (simulating another transport mutating state).
+            fido_handle
+                .lock()
+                .set_up_policy(sftcrd_fido::UserPresencePolicy::AlwaysDeny);
+            // CTAP2 authenticatorSelection (0x0B) fails with OperationDenied (0x27).
+            let sel_resp = session
+                .transmit(&[0x80, 0x10, 0x00, 0x00, 0x01, 0x0B, 0x00])
+                .expect("FIDO selection")
+                .expect("response");
+            assert_eq!(sel_resp, [0x27, 0x90, 0x00]);
         }
 
         {
             let mut channels = CardChannels::new();
-            let mut session = channels.session(&atr, &mut piv, &mut pgp).expect("session 2");
+            let mut session = channels
+                .session(&atr, &mut piv, &mut pgp, &mut fido)
+                .expect("session 2");
             session.power_on();
 
             let resp = session
@@ -298,6 +357,19 @@ mod tests {
             let verify_pin = keyroost_piv::verify_pin(b"654321").expect("verify_pin apdu");
             let resp = session.transmit(&verify_pin).expect("verify pin").expect("response");
             assert_eq!(resp, SW_OK);
+
+            // FIDO2 state mutated in session 1 persists into session 2.
+            let resp = session
+                .transmit(FIDO_SELECT)
+                .expect("FIDO select 2")
+                .expect("response");
+            assert_eq!(resp, [b"FIDO_2_0".as_slice(), &SW_OK].concat());
+
+            let sel_resp = session
+                .transmit(&[0x80, 0x10, 0x00, 0x00, 0x01, 0x0B, 0x00])
+                .expect("FIDO selection 2")
+                .expect("response");
+            assert_eq!(sel_resp, [0x27, 0x90, 0x00]);
         }
     }
 }

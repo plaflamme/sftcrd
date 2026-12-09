@@ -1152,6 +1152,7 @@ dependencies = [
  "iso7816",
  "keyroost-piv",
  "serde",
+ "sftcrd-fido",
  "sftcrd-ifd-proto",
  "sftcrd-pgp",
  "sftcrd-piv",
@@ -1175,6 +1176,8 @@ name = "sftcrd-fido"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "apdu-app",
+ "apdu-dispatch",
  "cbc",
  "ciborium",
  "cipher",
@@ -1185,6 +1188,7 @@ dependencies = [
  "hex",
  "hkdf",
  "hmac",
+ "iso7816",
  "p256",
  "p384",
  "pem-rfc7468",
@@ -1194,6 +1198,7 @@ dependencies = [
  "serde-indexed",
  "serde_bytes",
  "serde_repr",
+ "sftcrd-apdu",
  "sftcrd-key",
  "sha2",
  "subtle",

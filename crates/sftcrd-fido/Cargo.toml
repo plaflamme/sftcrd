@@ -6,6 +6,8 @@ description = "Pure-Rust FIDO2 (CTAP 2.0/2.1) card-side authenticator applet."
 
 [dependencies]
 aes = { workspace = true }
+apdu-app = { workspace = true }
+apdu-dispatch = { workspace = true }
 cbc = { workspace = true }
 ciborium = { workspace = true }
 cipher = { workspace = true }
@@ -15,6 +17,7 @@ figment = { workspace = true }
 hex = { workspace = true }
 hkdf = { workspace = true }
 hmac = { workspace = true }
+iso7816 = { workspace = true }
 p256 = { workspace = true }
 pem-rfc7468 = { workspace = true }
 rand = { workspace = true }
@@ -23,6 +26,7 @@ serde = { workspace = true }
 serde-indexed = { workspace = true }
 serde_bytes = { workspace = true }
 serde_repr = { workspace = true }
+sftcrd-apdu = { workspace = true }
 sftcrd-key = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }

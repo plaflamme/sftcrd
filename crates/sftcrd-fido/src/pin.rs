@@ -354,7 +354,6 @@ impl PinState {
     }
 
     /// Clear transient power-cycle lockout state, active token, and rotate the ephemeral key.
-    #[allow(dead_code)] // Used in tests and future transport reconnect hooks.
     pub(crate) fn power_cycle(&mut self) {
         self.consecutive_failures = 0;
         self.active_token = None;

@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod apdu;
 mod attest;
 mod auth_config;
 mod cbor;
@@ -21,6 +22,7 @@ mod make_credential;
 mod pin;
 mod status;
 
+pub use apdu::SharedFidoApplet;
 pub use attest::{Attestation, AttestationError};
 pub use config::{AttestationConfig, ConfigError, CredentialConfig, FidoConfig};
 pub use cose::CoseAlg;

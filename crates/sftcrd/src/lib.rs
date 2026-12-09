@@ -1,4 +1,4 @@
-//! Software smartcard server presenting PIV and `OpenPGP` applets via
+//! Software smartcard server presenting PIV, `OpenPGP`, and FIDO2 applets via
 //! direct PC/SC (IFD Unix socket) or `VSmartCard` (TCP).
 //!
 //! This crate provides the `sftcrd` binary and its transport-agnostic
@@ -11,8 +11,8 @@
 //! - `sftcrd pcscd`: Unix domain socket listener speaking [`sftcrd_ifd_proto`]
 //!   (with systemd socket activation support)
 //! - `sftcrd vpcd`: TCP listener speaking the `VSmartCard` protocol
-//! - APDU dispatch between the host and the [`sftcrd_piv`] / [`sftcrd_pgp`]
-//!   applets
+//! - APDU dispatch between the host and the [`sftcrd_piv`], [`sftcrd_pgp`],
+//!   and [`sftcrd_fido`] applets
 //! - Power state management
 
 pub mod pcscd;
@@ -21,8 +21,9 @@ pub mod vpcd;
 
 use serde::Deserialize;
 pub use session::{CardChannels, CardSession, TransmitError};
-use sftcrd_pgp::PgpConfig;
+pub use sftcrd_fido::{FidoApplet, FidoConfig, SharedFidoApplet};
 pub use sftcrd_pgp::PgpApplet;
+use sftcrd_pgp::PgpConfig;
 use sftcrd_piv::PivConfig;
 pub use sftcrd_piv::{DEFAULT_SERIAL, PivApplet};
 use toml_example::TomlExample;
@@ -40,4 +41,7 @@ pub struct CardConfig {
     /// `OpenPGP` Card applet configuration.
     #[toml_example(nesting, require)]
     pub pgp: Option<PgpConfig>,
+    /// FIDO2 (CTAP 2.0/2.1) applet configuration.
+    #[toml_example(nesting, require)]
+    pub fido: Option<FidoConfig>,
 }
