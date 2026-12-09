@@ -412,7 +412,6 @@ impl Credential {
 pub(crate) struct StoredCredential {
     credential: Credential,
     rp_id: String,
-    #[allow(dead_code)] // Consumed by CredentialManagement in the next commit.
     rp_name: Option<String>,
     user_id: Vec<u8>,
     user_name: Option<String>,
@@ -427,10 +426,38 @@ impl StoredCredential {
         &self.credential
     }
 
+    /// Borrow this credential's Relying Party identifier.
+    pub(crate) fn rp_id(&self) -> &str {
+        &self.rp_id
+    }
+
+    /// Build the [`RpEntity`] describing this credential's Relying Party.
+    pub(crate) fn rp_entity(&self) -> RpEntity {
+        RpEntity {
+            id: self.rp_id.clone(),
+            name: self.rp_name.clone(),
+        }
+    }
+
+    /// Return the monotonic creation sequence number (higher is newer).
+    pub(crate) const fn creation_order(&self) -> u64 {
+        self.creation_order
+    }
+
     /// Increment and return this credential's signature counter.
     pub(crate) const fn increment_sign_count(&mut self) -> u32 {
         self.sign_count = self.sign_count.saturating_add(1);
         self.sign_count
+    }
+
+    /// Update `user_name` and `user_display_name`, verifying `user.id` matches the stored user handle.
+    pub(crate) fn update_user(&mut self, user: UserEntity) -> CtapResult<()> {
+        if self.user_id != user.id {
+            return Err(CtapStatus::InvalidParameter);
+        }
+        self.user_name = user.name;
+        self.user_display_name = user.display_name;
+        Ok(())
     }
 
     /// Build a [`UserEntity`] for assertion responses, redacting `name`/`displayName` unless UV succeeded.
@@ -471,10 +498,44 @@ impl CredentialStore {
         self.global_sign_count = 0;
     }
 
+    /// Return the current number of stored discoverable credentials.
+    pub(crate) fn discoverable_count(&self) -> u32 {
+        u32::try_from(self.discoverable.len()).unwrap_or(u32::MAX)
+    }
+
     /// Return the remaining number of discoverable credential slots.
     pub(crate) fn remaining_discoverable(&self) -> u32 {
-        let used = u32::try_from(self.discoverable.len()).unwrap_or(u32::MAX);
-        self.max_discoverable.saturating_sub(used)
+        self.max_discoverable
+            .saturating_sub(self.discoverable_count())
+    }
+
+    /// Borrow all stored discoverable credentials.
+    pub(crate) fn discoverable_credentials(&self) -> &[StoredCredential] {
+        &self.discoverable
+    }
+
+    /// Delete a discoverable credential by its credential ID, returning `true` if found.
+    pub(crate) fn delete_discoverable_by_id(&mut self, cred_id: &[u8]) -> bool {
+        if let Some(pos) = self
+            .discoverable
+            .iter()
+            .position(|c| c.credential.id.as_bytes() == cred_id)
+        {
+            self.discoverable.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Mutably borrow a discoverable credential by its credential ID.
+    pub(crate) fn find_discoverable_by_id_mut(
+        &mut self,
+        cred_id: &[u8],
+    ) -> Option<&mut StoredCredential> {
+        self.discoverable
+            .iter_mut()
+            .find(|c| c.credential.id.as_bytes() == cred_id)
     }
 
     /// Allocate the next monotonic creation sequence number.
@@ -524,6 +585,21 @@ impl CredentialStore {
             cred_protect,
             hmac_secret_key,
         )
+    }
+
+    /// Create and store a new discoverable credential keyed by `(rp.id, user.id)`
+    /// with an optional caller-supplied raw credential ID (randomly generated when `None`).
+    pub(crate) fn new_credential_with_id(
+        &mut self,
+        id: Option<Vec<u8>>,
+        rp: RpEntity,
+        user: UserEntity,
+        key: SlotKey,
+        cose_alg: CoseAlg,
+        cred_protect: CredProtect,
+    ) -> CtapResult<&StoredCredential> {
+        let cred_id = id.map_or_else(CredentialId::generate_random, CredentialId::new);
+        self.insert_discoverable(cred_id, rp, user, key, cose_alg, cred_protect, None)
     }
 
     #[allow(clippy::too_many_arguments)]

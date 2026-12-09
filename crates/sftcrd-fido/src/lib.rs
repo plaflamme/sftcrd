@@ -11,7 +11,9 @@
 mod attest;
 mod auth_config;
 mod cbor;
+mod config;
 mod cose;
+mod cred_mgmt;
 mod credential;
 mod fido;
 mod get_assertion;
@@ -20,6 +22,7 @@ mod pin;
 mod status;
 
 pub use attest::{Attestation, AttestationError};
+pub use config::{AttestationConfig, ConfigError, CredentialConfig, FidoConfig};
 pub use cose::CoseAlg;
-pub use fido::{Aaguid, FidoApplet, UserPresencePolicy};
+pub use fido::{Aaguid, FidoApplet, UserPresencePolicy, VendorHandler};
 pub use status::CtapStatus;
