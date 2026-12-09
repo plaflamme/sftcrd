@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_indexed::SerializeIndexed;
 use zeroize::Zeroizing;
 
+use crate::apdu::ApduState;
 use crate::attest::Attestation;
 use crate::auth_config;
 use crate::cbor;
@@ -18,7 +19,7 @@ use crate::status::{CtapResult, CtapStatus};
 
 /// Default firmware version advertised in `authenticatorGetInfo` (`YubiKey` 5.7).
 pub(crate) const DEFAULT_FIRMWARE_VERSION: u32 = 0x0005_0700;
-const DEFAULT_MAX_MSG_SIZE: u32 = 2048;
+pub(crate) const DEFAULT_MAX_MSG_SIZE: u32 = 2048;
 const DEFAULT_MAX_CREDENTIAL_COUNT_IN_LIST: u32 = 16;
 const DEFAULT_MAX_CREDENTIAL_ID_LENGTH: u32 = 512;
 pub(crate) const DEFAULT_MAX_DISCOVERABLE_CREDENTIALS: u32 = 25;
@@ -216,6 +217,7 @@ pub struct FidoApplet {
     pending_assertions: Option<PendingAssertions>,
     cred_mgmt_state: Option<CredMgmtEnumeration>,
     vendor_handler: Option<Box<dyn VendorHandler>>,
+    apdu: ApduState,
 }
 
 impl Default for FidoApplet {
@@ -246,6 +248,7 @@ impl FidoApplet {
             pending_assertions: None,
             cred_mgmt_state: None,
             vendor_handler: None,
+            apdu: ApduState::default(),
         }
     }
 
@@ -300,6 +303,14 @@ impl FidoApplet {
         &mut self.pin
     }
 
+    pub(crate) const fn apdu_state(&self) -> &ApduState {
+        &self.apdu
+    }
+
+    pub(crate) const fn apdu_state_mut(&mut self) -> &mut ApduState {
+        &mut self.apdu
+    }
+
     /// Return the authenticator's [`Aaguid`].
     #[must_use]
     pub const fn aaguid(&self) -> Aaguid {
@@ -321,6 +332,16 @@ impl FidoApplet {
     /// Update the active [`UserPresencePolicy`].
     pub const fn set_up_policy(&mut self, up_policy: UserPresencePolicy) {
         self.up_policy = up_policy;
+    }
+
+    /// Clear transient power-cycle state (PIN soft-lockout, active PIN token,
+    /// ephemeral key-agreement key, APDU chaining buffer, and pending queues)
+    /// without disturbing persistent credentials or PIN configuration.
+    pub fn power_cycle(&mut self) {
+        self.pin.power_cycle();
+        self.apdu.reset();
+        self.pending_assertions = None;
+        self.cred_mgmt_state = None;
     }
 
     /// Borrow the authenticator's [`Attestation`] material.
@@ -475,6 +496,7 @@ impl FidoApplet {
         self.credentials.clear();
         self.pending_assertions = None;
         self.cred_mgmt_state = None;
+        self.apdu.reset();
         self.pin.reset();
         self.always_uv = false;
         self.wrapping_secret = generate_wrapping_secret();

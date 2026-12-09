@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use sftcrd_ifd_proto::{ErrorCode, Request, Response, read_request, write_response};
 use tracing::{info, warn};
 
-use crate::{CardChannels, PgpApplet, PivApplet, TransmitError};
+use crate::{CardChannels, PgpApplet, PivApplet, SharedFidoApplet, TransmitError};
 
 /// Default Unix domain socket path for `sftcrd pcscd`.
 #[cfg(target_os = "macos")]
@@ -30,6 +30,7 @@ pub fn run(
     atr: &[u8],
     piv_applet: &mut PivApplet,
     pgp_applet: &mut PgpApplet,
+    fido_applet: &mut SharedFidoApplet,
 ) -> ExitCode {
     let listener = match acquire_listener(socket_path) {
         Ok(l) => l,
@@ -43,7 +44,7 @@ pub fn run(
         match listener.accept() {
             Ok((stream, _addr)) => {
                 info!("pcscd IFD client connected");
-                if let Err(e) = serve_connection(stream, atr, piv_applet, pgp_applet) {
+                if let Err(e) = serve_connection(stream, atr, piv_applet, pgp_applet, fido_applet) {
                     warn!("pcscd connection failed: {e}");
                 }
             }
@@ -63,9 +64,10 @@ pub fn serve_connection(
     atr: &[u8],
     piv_applet: &mut PivApplet,
     pgp_applet: &mut PgpApplet,
+    fido_applet: &mut SharedFidoApplet,
 ) -> io::Result<()> {
     let mut channels = CardChannels::new();
-    let mut session = channels.session(atr, piv_applet, pgp_applet)?;
+    let mut session = channels.session(atr, piv_applet, pgp_applet, fido_applet)?;
 
     loop {
         let Some(req) = read_request(&mut stream).map_err(io::Error::other)? else {
@@ -231,10 +233,17 @@ mod tests {
         let server = thread::spawn(move || {
             let mut piv_applet = PivApplet::new();
             let mut pgp_applet = PgpApplet::new();
+            let mut fido_applet = SharedFidoApplet::default();
             for _ in 0..2 {
                 let (stream, _) = listener.accept().expect("accept");
-                serve_connection(stream, &atr, &mut piv_applet, &mut pgp_applet)
-                    .expect("serve pcscd connection");
+                serve_connection(
+                    stream,
+                    &atr,
+                    &mut piv_applet,
+                    &mut pgp_applet,
+                    &mut fido_applet,
+                )
+                .expect("serve pcscd connection");
             }
         });
 

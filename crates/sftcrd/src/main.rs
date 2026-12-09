@@ -1,4 +1,4 @@
-//! Software smartcard daemon presenting PIV and `OpenPGP` applets over
+//! Software smartcard daemon presenting PIV, `OpenPGP`, and FIDO2 applets over
 //! either a direct PC/SC IFD Unix domain socket (`sftcrd pcscd`) or the
 //! `VSmartCard` TCP protocol (`sftcrd vpcd`).
 
@@ -12,7 +12,9 @@ use figment::providers::{Format, Toml};
 use toml_example::TomlExample;
 use tracing_subscriber::EnvFilter;
 
-use sftcrd::{CardConfig, DEFAULT_SERIAL, PgpApplet, PivApplet, pcscd, vpcd};
+use sftcrd::{
+    CardConfig, DEFAULT_SERIAL, FidoApplet, PgpApplet, PivApplet, SharedFidoApplet, pcscd, vpcd,
+};
 
 /// The ATR of a `YubiKey` 5.7
 const DEFAULT_ATR: &str = "3BFD1300008131FE158073C021C057597562694B657940";
@@ -21,7 +23,7 @@ const DEFAULT_ATR: &str = "3BFD1300008131FE158073C021C057597562694B657940";
 #[command(
     name = "sftcrd",
     version,
-    about = "Software smartcard daemon presenting PIV and OpenPGP applets"
+    about = "Software smartcard daemon presenting PIV, OpenPGP, and FIDO2 applets"
 )]
 struct Args {
     /// ATR presented to PC/SC clients, as a hex string.
@@ -85,7 +87,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let (mut piv_applet, mut pgp_applet) = match init_applets(args.config.as_deref()) {
+    let (mut piv_applet, mut pgp_applet, mut fido_applet) = match init_applets(args.config.as_deref()) {
         Ok(applets) => applets,
         Err(e) => {
             tracing::error!("cannot initialize card state: {e}");
@@ -94,16 +96,27 @@ fn main() -> ExitCode {
     };
 
     match args.command {
-        Command::Vpcd { host, port } => {
-            vpcd::run(&host, port, &atr, &mut piv_applet, &mut pgp_applet)
-        }
-        Command::Pcscd { socket } => pcscd::run(&socket, &atr, &mut piv_applet, &mut pgp_applet),
+        Command::Vpcd { host, port } => vpcd::run(
+            &host,
+            port,
+            &atr,
+            &mut piv_applet,
+            &mut pgp_applet,
+            &mut fido_applet,
+        ),
+        Command::Pcscd { socket } => pcscd::run(
+            &socket,
+            &atr,
+            &mut piv_applet,
+            &mut pgp_applet,
+            &mut fido_applet,
+        ),
         Command::ConfigReference => unreachable!("handled above"),
     }
 }
 
-/// Initialize the PIV and `OpenPGP` applets from an optional TOML config file.
-fn init_applets(config_path: Option<&Path>) -> io::Result<(PivApplet, PgpApplet)> {
+/// Initialize the PIV, `OpenPGP`, and FIDO2 applets from an optional TOML config file.
+fn init_applets(config_path: Option<&Path>) -> io::Result<(PivApplet, PgpApplet, SharedFidoApplet)> {
     match config_path {
         Some(path) => {
             let card_config: CardConfig = Figment::new()
@@ -115,9 +128,15 @@ fn init_applets(config_path: Option<&Path>) -> io::Result<(PivApplet, PgpApplet)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
             let pgp = PgpApplet::from_config(&card_config.pgp.unwrap_or_default(), serial)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-            Ok((piv, pgp))
+            let fido = FidoApplet::from_config(&card_config.fido.unwrap_or_default())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            Ok((piv, pgp, SharedFidoApplet::new(fido)))
         }
-        None => Ok((PivApplet::new(), PgpApplet::new())),
+        None => Ok((
+            PivApplet::new(),
+            PgpApplet::new(),
+            SharedFidoApplet::default(),
+        )),
     }
 }
 

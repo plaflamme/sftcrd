@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use tracing::{info, warn};
 
-use crate::{CardChannels, PgpApplet, PivApplet};
+use crate::{CardChannels, PgpApplet, PivApplet, SharedFidoApplet};
 
 // VSmartCard control commands (driver -> card, one-byte payload).
 const CTRL_POWER_OFF: u8 = 0x00;
@@ -28,6 +28,7 @@ pub fn run(
     atr: &[u8],
     piv_applet: &mut PivApplet,
     pgp_applet: &mut PgpApplet,
+    fido_applet: &mut SharedFidoApplet,
 ) -> ExitCode {
     // We are the vpicc listener: vpcd is configured in connect mode and dials us.
     let listener = match TcpListener::bind((host, port)) {
@@ -44,7 +45,7 @@ pub fn run(
         match listener.accept() {
             Ok((stream, addr)) => {
                 info!(%addr, "vpcd connected");
-                if let Err(e) = serve_connection(stream, atr, piv_applet, pgp_applet) {
+                if let Err(e) = serve_connection(stream, atr, piv_applet, pgp_applet, fido_applet) {
                     warn!("connection with {addr} failed: {e}");
                 }
             }
@@ -64,9 +65,10 @@ pub fn serve_connection(
     atr: &[u8],
     piv_applet: &mut PivApplet,
     pgp_applet: &mut PgpApplet,
+    fido_applet: &mut SharedFidoApplet,
 ) -> io::Result<()> {
     let mut channels = CardChannels::new();
-    let mut session = channels.session(atr, piv_applet, pgp_applet)?;
+    let mut session = channels.session(atr, piv_applet, pgp_applet, fido_applet)?;
 
     loop {
         let Some(msg) = read_msg(&mut stream)? else {
@@ -144,10 +146,17 @@ mod tests {
         let server = thread::spawn(move || {
             let mut piv_applet = PivApplet::new();
             let mut pgp_applet = PgpApplet::new();
+            let mut fido_applet = SharedFidoApplet::default();
             for _ in 0..2 {
                 let (stream, _) = listener.accept().expect("accept");
-                serve_connection(stream, &atr, &mut piv_applet, &mut pgp_applet)
-                    .expect("serve vpcd connection");
+                serve_connection(
+                    stream,
+                    &atr,
+                    &mut piv_applet,
+                    &mut pgp_applet,
+                    &mut fido_applet,
+                )
+                .expect("serve vpcd connection");
             }
         });
 

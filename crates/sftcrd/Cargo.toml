@@ -2,9 +2,10 @@
 name = "sftcrd"
 version.workspace = true
 edition = "2024"
-description = "Software smartcard server supporting PIV and OpenPGP applets via PC/SC IFD and VSmartCard."
+description = "Software smartcard server supporting PIV, OpenPGP, and FIDO2 applets via PC/SC IFD and VSmartCard."
 
 [dependencies]
+sftcrd-fido = { workspace = true }
 sftcrd-ifd-proto = { workspace = true }
 sftcrd-pgp = { workspace = true }
 sftcrd-piv = { workspace = true }
