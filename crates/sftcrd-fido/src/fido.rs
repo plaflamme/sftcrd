@@ -1,7 +1,8 @@
 //! Core CTAP2 authenticator state machine and command dispatcher.
 
-use ciborium::Value;
 use rand::Rng as _;
+use serde::Serialize;
+use serde_indexed::SerializeIndexed;
 use zeroize::Zeroizing;
 
 use crate::attest::Attestation;
@@ -50,6 +51,59 @@ impl From<[u8; 16]> for Aaguid {
     fn from(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
+}
+
+#[derive(Serialize)]
+#[allow(clippy::struct_excessive_bools)]
+struct GetInfoOptions {
+    rk: bool,
+    up: bool,
+    plat: bool,
+    #[serde(rename = "alwaysUv")]
+    always_uv: bool,
+    #[serde(rename = "credMgmt")]
+    cred_mgmt: bool,
+    #[serde(rename = "authnrCfg")]
+    authnr_cfg: bool,
+    #[serde(rename = "clientPin")]
+    client_pin: bool,
+}
+
+#[derive(Serialize)]
+struct PubKeyCredParamEntry {
+    alg: CoseAlg,
+    #[serde(rename = "type")]
+    cred_type: &'static str,
+}
+
+#[derive(SerializeIndexed)]
+struct GetInfoResponse<'a> {
+    #[serde(index = 0x01)]
+    versions: Vec<&'static str>,
+    #[serde(index = 0x02)]
+    extensions: Vec<&'static str>,
+    #[serde(index = 0x03, serialize_with = "serde_bytes::serialize")]
+    aaguid: &'a [u8],
+    #[serde(index = 0x04)]
+    options: GetInfoOptions,
+    #[serde(index = 0x05)]
+    max_msg_size: u32,
+    #[serde(index = 0x06)]
+    pin_uv_auth_protocols: Vec<u8>,
+    #[serde(index = 0x07)]
+    max_credential_count_in_list: u32,
+    #[serde(index = 0x08)]
+    max_credential_id_length: u32,
+    #[serde(index = 0x09)]
+    transports: Vec<&'static str>,
+    #[serde(index = 0x0A)]
+    algorithms: Vec<PubKeyCredParamEntry>,
+    #[serde(index = 0x0D)]
+    min_pin_length: u8,
+    #[serde(index = 0x0E)]
+    firmware_version: u32,
+    #[serde(index = 0x14)]
+    remaining_discoverable_credentials: u32,
 }
 
 /// Policy controlling how the authenticator responds to user-presence checks.
@@ -237,78 +291,40 @@ impl FidoApplet {
 
         tracing::debug!("ctap2 authenticatorGetInfo");
 
-        let versions = Value::Array(vec![
-            Value::from("FIDO_2_0"),
-            Value::from("FIDO_2_1_PRE"),
-            Value::from("FIDO_2_1"),
-        ]);
-
-        let extensions = Value::Array(vec![
-            Value::from("credProtect"),
-            Value::from("hmac-secret"),
-            Value::from("minPinLength"),
-        ]);
-
-        let options = Value::Map(vec![
-            (Value::from("rk"), Value::from(true)),
-            (Value::from("up"), Value::from(true)),
-            (Value::from("plat"), Value::from(false)),
-            (Value::from("alwaysUv"), Value::from(self.options.always_uv)),
-            (Value::from("credMgmt"), Value::from(true)),
-            (Value::from("authnrCfg"), Value::from(true)),
-            (
-                Value::from("clientPin"),
-                Value::from(self.options.client_pin),
-            ),
-        ]);
-
-        let algorithms = Value::Array(
-            CoseAlg::SUPPORTED_CREDENTIAL_ALGS
-                .into_iter()
-                .map(|alg| {
-                    Value::Map(vec![
-                        (Value::from("alg"), Value::from(alg.as_i32())),
-                        (Value::from("type"), Value::from("public-key")),
-                    ])
-                })
-                .collect(),
-        );
-
         let remaining =
             DEFAULT_MAX_DISCOVERABLE_CREDENTIALS.saturating_sub(self.discoverable_credential_count);
 
-        let response = Value::Map(vec![
-            (Value::from(0x01), versions),
-            (Value::from(0x02), extensions),
-            (
-                Value::from(0x03),
-                Value::Bytes(self.aaguid.as_bytes().to_vec()),
-            ),
-            (Value::from(0x04), options),
-            (Value::from(0x05), Value::from(DEFAULT_MAX_MSG_SIZE)),
-            (
-                Value::from(0x06),
-                Value::Array(vec![Value::from(2), Value::from(1)]),
-            ),
-            (
-                Value::from(0x07),
-                Value::from(DEFAULT_MAX_CREDENTIAL_COUNT_IN_LIST),
-            ),
-            (
-                Value::from(0x08),
-                Value::from(DEFAULT_MAX_CREDENTIAL_ID_LENGTH),
-            ),
-            (
-                Value::from(0x09),
-                Value::Array(vec![Value::from("usb"), Value::from("nfc")]),
-            ),
-            (Value::from(0x0A), algorithms),
-            (Value::from(0x0D), Value::from(self.min_pin_length)),
-            (Value::from(0x0E), Value::from(self.firmware_version)),
-            (Value::from(0x14), Value::from(remaining)),
-        ]);
+        let response = GetInfoResponse {
+            versions: vec!["FIDO_2_0", "FIDO_2_1_PRE", "FIDO_2_1"],
+            extensions: vec!["credProtect", "hmac-secret", "minPinLength"],
+            aaguid: self.aaguid.as_bytes(),
+            options: GetInfoOptions {
+                rk: true,
+                up: true,
+                plat: false,
+                always_uv: self.options.always_uv,
+                cred_mgmt: true,
+                authnr_cfg: true,
+                client_pin: self.options.client_pin,
+            },
+            max_msg_size: DEFAULT_MAX_MSG_SIZE,
+            pin_uv_auth_protocols: vec![2, 1],
+            max_credential_count_in_list: DEFAULT_MAX_CREDENTIAL_COUNT_IN_LIST,
+            max_credential_id_length: DEFAULT_MAX_CREDENTIAL_ID_LENGTH,
+            transports: vec!["usb", "nfc"],
+            algorithms: CoseAlg::SUPPORTED_CREDENTIAL_ALGS
+                .into_iter()
+                .map(|alg| PubKeyCredParamEntry {
+                    alg,
+                    cred_type: "public-key",
+                })
+                .collect(),
+            min_pin_length: self.min_pin_length,
+            firmware_version: self.firmware_version,
+            remaining_discoverable_credentials: remaining,
+        };
 
-        cbor::encode_canonical(&response)
+        cbor::encode(&response)
     }
 
     fn handle_selection(&self, params: &[u8]) -> CtapResult<()> {
@@ -342,6 +358,8 @@ fn generate_wrapping_secret() -> Zeroizing<[u8; 32]> {
 
 #[cfg(test)]
 mod tests {
+    use ciborium::Value;
+
     use super::*;
 
     #[test]
@@ -355,7 +373,7 @@ mod tests {
         };
 
         // Versions (0x01)
-        let versions: Vec<&str> = cbor::map_get_int(&entries, 0x01)
+        let versions: Vec<&str> = cbor::map_get(&entries, &Value::from(0x01))
             .unwrap()
             .as_array()
             .unwrap()
@@ -365,7 +383,7 @@ mod tests {
         assert_eq!(versions, vec!["FIDO_2_0", "FIDO_2_1_PRE", "FIDO_2_1"]);
 
         // Extensions (0x02)
-        let extensions: Vec<&str> = cbor::map_get_int(&entries, 0x02)
+        let extensions: Vec<&str> = cbor::map_get(&entries, &Value::from(0x02))
             .unwrap()
             .as_array()
             .unwrap()
@@ -376,16 +394,22 @@ mod tests {
 
         // AAGUID (0x03)
         assert_eq!(
-            cbor::as_bytes(cbor::map_get_int(&entries, 0x03).unwrap()).unwrap(),
+            cbor::map_get(&entries, &Value::from(0x03))
+                .unwrap()
+                .as_bytes()
+                .unwrap(),
             Aaguid::DEFAULT.as_bytes()
         );
 
         // Options (0x04)
-        let options = cbor::map_get_int(&entries, 0x04).unwrap().as_map().unwrap();
+        let options = cbor::map_get(&entries, &Value::from(0x04))
+            .unwrap()
+            .as_map()
+            .unwrap();
         let opt_val = |name: &str| {
-            options
-                .iter()
-                .find_map(|(k, v)| (k.as_text() == Some(name)).then(|| v.as_bool().unwrap()))
+            cbor::map_get(options, &Value::from(name))
+                .unwrap()
+                .as_bool()
                 .unwrap()
         };
         assert!(opt_val("rk"));
@@ -396,41 +420,39 @@ mod tests {
         assert!(!opt_val("alwaysUv"));
 
         // pinUvAuthProtocols (0x06)
-        let protocols: Vec<i32> = cbor::map_get_int(&entries, 0x06)
+        let protocols: Vec<i32> = cbor::map_get(&entries, &Value::from(0x06))
             .unwrap()
             .as_array()
             .unwrap()
             .iter()
-            .map(|v| cbor::as_i32(v).unwrap())
+            .map(|v| cbor::from_value::<i32>(v).unwrap())
             .collect();
         assert_eq!(protocols, vec![2, 1]);
 
         // Algorithms (0x0A)
-        let algs: Vec<i32> = cbor::map_get_int(&entries, 0x0A)
+        let algs: Vec<i32> = cbor::map_get(&entries, &Value::from(0x0A))
             .unwrap()
             .as_array()
             .unwrap()
             .iter()
             .map(|entry| {
                 let m = entry.as_map().unwrap();
-                m.iter()
-                    .find_map(|(k, v)| (k.as_text() == Some("alg")).then(|| cbor::as_i32(v).unwrap()))
-                    .unwrap()
+                cbor::from_value::<i32>(cbor::map_get(m, &Value::from("alg")).unwrap()).unwrap()
             })
             .collect();
         assert_eq!(algs, vec![-7, -8, -35, -257]);
 
         // minPinLength (0x0D), firmwareVersion (0x0E), remainingDiscoverableCredentials (0x14)
         assert_eq!(
-            cbor::as_i32(cbor::map_get_int(&entries, 0x0D).unwrap()).unwrap(),
+            cbor::from_value::<i32>(cbor::map_get(&entries, &Value::from(0x0D)).unwrap()).unwrap(),
             i32::from(DEFAULT_MIN_PIN_LENGTH)
         );
         assert_eq!(
-            cbor::as_i32(cbor::map_get_int(&entries, 0x0E).unwrap()).unwrap(),
+            cbor::from_value::<i32>(cbor::map_get(&entries, &Value::from(0x0E)).unwrap()).unwrap(),
             i32::try_from(DEFAULT_FIRMWARE_VERSION).unwrap()
         );
         assert_eq!(
-            cbor::as_i32(cbor::map_get_int(&entries, 0x14).unwrap()).unwrap(),
+            cbor::from_value::<i32>(cbor::map_get(&entries, &Value::from(0x14)).unwrap()).unwrap(),
             i32::try_from(DEFAULT_MAX_DISCOVERABLE_CREDENTIALS).unwrap()
         );
     }
