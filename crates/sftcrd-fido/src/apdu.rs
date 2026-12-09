@@ -17,26 +17,13 @@ const FIDO_VERSION: &[u8] = b"FIDO_2_0";
 /// CTAP2 `NFCCTAP_MSG` instruction byte (`0x10`).
 const INS_NFCCTAP_MSG: u8 = 0x10;
 
-/// Maximum assembled CTAP2 message length accepted over APDU command chaining.
+/// Maximum CTAP2 message length accepted over APDU.
 const MAX_MSG_SIZE: usize = DEFAULT_MAX_MSG_SIZE as usize;
-
-/// Per-selection ISO 7816-4 APDU chaining buffer state.
-///
-/// Reset on `SELECT` and `deselect` without disturbing credentials or PIN state.
-#[derive(Debug, Default)]
-pub(crate) struct ApduState {
-    cmd_buf: Vec<u8>,
-}
-
-impl ApduState {
-    pub(crate) fn reset(&mut self) {
-        self.cmd_buf.clear();
-    }
-}
 
 impl FidoApplet {
     /// Parse and process a raw ISO 7816-4 APDU byte slice.
-    pub fn process(&mut self, apdu: &[u8]) -> Response {
+    #[cfg(test)]
+    pub(crate) fn process(&mut self, apdu: &[u8]) -> Response {
         let command = match CommandView::try_from(apdu) {
             Ok(command) => command,
             Err(
@@ -53,7 +40,11 @@ impl FidoApplet {
     }
 
     /// Process a parsed ISO 7816-4 [`CommandView`].
-    pub fn process_command(&mut self, command: &CommandView<'_>) -> Response {
+    pub(crate) fn process_command(&mut self, command: &CommandView<'_>) -> Response {
+        if command.class().chain().not_the_last() {
+            return Status::ClaNotSupported.into();
+        }
+
         let cla = command.class().into_inner();
 
         if command.instruction() == Instruction::Select {
@@ -66,12 +57,10 @@ impl FidoApplet {
             if command.data() != FIDO_AID {
                 return Status::NotFound.into();
             }
-            self.apdu_state_mut().reset();
             return Response::from(FIDO_VERSION);
         }
 
-        let base_cla = cla & !0x10;
-        if base_cla != 0x80 && base_cla != 0x00 {
+        if cla != 0x80 && cla != 0x00 {
             return Status::ClassNotSupported.into();
         }
 
@@ -83,31 +72,15 @@ impl FidoApplet {
 
     fn process_nfcctap_msg(&mut self, command: &CommandView<'_>) -> Response {
         if !matches!(command.p1, 0x00 | 0x80) || command.p2 != 0x00 {
-            self.apdu_state_mut().reset();
             return Status::IncorrectP1OrP2Parameter.into();
         }
 
         let data = command.data();
-        let new_len = self.apdu_state().cmd_buf.len().saturating_add(data.len());
-        if new_len > MAX_MSG_SIZE {
-            self.apdu_state_mut().reset();
+        if data.len() > MAX_MSG_SIZE {
             return Status::WrongLength.into();
         }
 
-        if command.class().chain().not_the_last() {
-            self.apdu_state_mut().cmd_buf.extend_from_slice(data);
-            return Status::Success.into();
-        }
-
-        let response = if self.apdu_state().cmd_buf.is_empty() {
-            self.handle_ctap2(data)
-        } else {
-            self.apdu_state_mut().cmd_buf.extend_from_slice(data);
-            let assembled = std::mem::take(&mut self.apdu_state_mut().cmd_buf);
-            self.handle_ctap2(&assembled)
-        };
-
-        Response::from(response)
+        Response::from(self.handle_ctap2(data))
     }
 }
 
@@ -132,7 +105,6 @@ impl apdu_app::App for FidoApplet {
             "select"
         );
 
-        self.apdu_state_mut().reset();
         reply
             .extend_from_slice(FIDO_VERSION)
             .map_err(|_| Status::NotEnoughMemory)?;
@@ -141,7 +113,6 @@ impl apdu_app::App for FidoApplet {
 
     fn deselect(&mut self) {
         tracing::debug!("deselect");
-        self.apdu_state_mut().reset();
     }
 
     fn call(
@@ -434,22 +405,19 @@ mod tests {
     }
 
     #[test]
-    fn deselect_clears_chaining_buffer_without_touching_state() {
+    fn deselect_preserves_state_and_direct_chaining_is_rejected() {
         let mut applet = FidoApplet::new();
         // Create a discoverable credential first via direct CTAP2.
         let mc_resp = applet.handle_ctap2(&make_credential_frame());
         assert_eq!(mc_resp[0], CtapStatus::Ok.as_u8());
 
-        // Start a chained command directly on FidoApplet (CLA=0x90).
+        // Raw chained CLA is rejected when bypassing apdu-dispatch.
         let partial = [0x90, 0x10, 0x00, 0x00, 0x03, 0x01, 0x02, 0x03];
-        assert_eq!(applet.process(&partial).status(), Status::Success);
-        assert_eq!(applet.apdu_state().cmd_buf.len(), 3);
+        assert_eq!(applet.process(&partial).status(), Status::ClaNotSupported);
 
-        // Deselect clears chaining buffer, preserves credentials.
+        // Deselect preserves credentials.
         applet.deselect();
-        assert_eq!(applet.apdu_state().cmd_buf, &[][..]);
 
-        // Subsequent GetInfo works cleanly (no stale bytes from aborted chain).
         let info = applet.process(&[0x80, 0x10, 0x00, 0x00, 0x01, 0x04, 0x00]);
         assert_eq!(info.status(), Status::Success);
         assert_eq!(info.data()[0], CtapStatus::Ok.as_u8());
@@ -464,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_ins_cla_p1p2_and_oversized_chain_return_iso_errors() {
+    fn invalid_ins_cla_p1p2_and_oversized_payload_return_iso_errors() {
         let mut shared = SharedFidoApplet::default();
         with_dispatch(&mut shared, |tx| {
             assert_eq!(tx(SELECT_FIDO), [b"FIDO_2_0".as_slice(), &SW_OK].concat());
@@ -476,17 +444,9 @@ mod tests {
             // Invalid P1/P2 -> 6A 86
             assert_eq!(tx(&[0x80, 0x10, 0x01, 0x00, 0x01, 0x04]), [0x6A, 0x86]);
             assert_eq!(tx(&[0x80, 0x10, 0x00, 0x01, 0x01, 0x04]), [0x6A, 0x86]);
+            // Oversized payload (> MAX_MSG_SIZE) -> 67 00
+            let oversized = build_extended_nfcctap(&vec![0xAA; MAX_MSG_SIZE + 1]);
+            assert_eq!(tx(&oversized), [0x67, 0x00]);
         });
-
-        // Direct chaining overflow guard (> MAX_MSG_SIZE -> 67 00 and clears buffer).
-        let mut applet = FidoApplet::new();
-        let big_chunk = [vec![0x90, 0x10, 0x00, 0x00, 0xFF], vec![0xAA; 255]].concat();
-        for _ in 0..8 {
-            assert_eq!(applet.process(&big_chunk).status(), Status::Success);
-        }
-        // 8 * 255 = 2040 bytes buffered; adding 16 more exceeds 2048 -> WrongLength
-        let overflow = [vec![0x80, 0x10, 0x00, 0x00, 0x10], vec![0xBB; 16]].concat();
-        assert_eq!(applet.process(&overflow).status(), Status::WrongLength);
-        assert_eq!(applet.apdu_state().cmd_buf, &[][..]);
     }
 }

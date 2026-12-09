@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use serde_indexed::SerializeIndexed;
 use zeroize::Zeroizing;
 
-use crate::apdu::ApduState;
 use crate::attest::Attestation;
 use crate::auth_config;
 use crate::cbor;
@@ -217,7 +216,6 @@ pub struct FidoApplet {
     pending_assertions: Option<PendingAssertions>,
     cred_mgmt_state: Option<CredMgmtEnumeration>,
     vendor_handler: Option<Box<dyn VendorHandler>>,
-    apdu: ApduState,
 }
 
 impl Default for FidoApplet {
@@ -248,7 +246,6 @@ impl FidoApplet {
             pending_assertions: None,
             cred_mgmt_state: None,
             vendor_handler: None,
-            apdu: ApduState::default(),
         }
     }
 
@@ -304,14 +301,6 @@ impl FidoApplet {
         &mut self.pin
     }
 
-    pub(crate) const fn apdu_state(&self) -> &ApduState {
-        &self.apdu
-    }
-
-    pub(crate) const fn apdu_state_mut(&mut self) -> &mut ApduState {
-        &mut self.apdu
-    }
-
     /// Return the authenticator's [`Aaguid`].
     #[cfg(test)]
     #[must_use]
@@ -337,11 +326,10 @@ impl FidoApplet {
     }
 
     /// Clear transient power-cycle state (PIN soft-lockout, active PIN token,
-    /// ephemeral key-agreement key, APDU chaining buffer, and pending queues)
-    /// without disturbing persistent credentials or PIN configuration.
+    /// ephemeral key-agreement key, and pending queues) without disturbing
+    /// persistent credentials or PIN configuration.
     pub fn power_cycle(&mut self) {
         self.pin.power_cycle();
-        self.apdu.reset();
         self.pending_assertions = None;
         self.cred_mgmt_state = None;
     }
@@ -499,7 +487,6 @@ impl FidoApplet {
         self.credentials.clear();
         self.pending_assertions = None;
         self.cred_mgmt_state = None;
-        self.apdu.reset();
         self.pin.reset();
         self.always_uv = false;
         self.wrapping_secret = generate_wrapping_secret();

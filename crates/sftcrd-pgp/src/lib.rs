@@ -148,7 +148,8 @@ impl PgpApplet {
     }
 
     /// Parse and process a raw APDU byte slice.
-    pub fn process(&mut self, apdu: &[u8]) -> Response {
+    #[cfg(test)]
+    pub(crate) fn process(&mut self, apdu: &[u8]) -> Response {
         let command = match CommandView::try_from(apdu) {
             Ok(command) => command,
             Err(
@@ -165,7 +166,7 @@ impl PgpApplet {
     }
 
     /// Process a parsed [`CommandView`].
-    pub fn process_command(&mut self, command: &CommandView<'_>) -> Response {
+    pub(crate) fn process_command(&mut self, command: &CommandView<'_>) -> Response {
         if command.class().chain().not_the_last() {
             return Status::ClaNotSupported.into();
         }
