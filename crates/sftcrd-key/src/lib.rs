@@ -1,5 +1,6 @@
 //! Protocol-agnostic asymmetric slot keys and cryptographic operations for `sftcrd` applets.
 
+mod der;
 mod pem;
 
 use core::fmt;
@@ -249,8 +250,8 @@ impl SlotKey {
                     return None;
                 };
                 let oid = match self {
-                    Self::Ed25519(_) => pem::OID_ED25519,
-                    Self::X25519(_) => pem::OID_X25519,
+                    Self::Ed25519(_) => const_oid::db::rfc8410::ID_ED_25519,
+                    Self::X25519(_) => const_oid::db::rfc8410::ID_X_25519,
                     _ => return None,
                 };
                 let subject_public_key =

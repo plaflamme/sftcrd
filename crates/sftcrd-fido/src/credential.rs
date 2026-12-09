@@ -5,10 +5,9 @@ use aes::Aes256;
 use cipher::block_padding::Pkcs7;
 use cipher::{BlockModeDecrypt as _, BlockModeEncrypt as _, KeyIvInit as _};
 use rand::Rng as _;
-use rsa::traits::{PrivateKeyParts as _, PublicKeyParts as _};
 use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
-use sftcrd_key::{EcdsaFormat, KeyAlg, RsaBits, RsaSignMode, SlotKey};
+use sftcrd_key::{EcdsaFormat, RsaSignMode, SlotKey};
 use sha2::{Digest as _, Sha256, Sha384};
 use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
@@ -668,67 +667,17 @@ const fn tag_to_alg(tag: u8) -> Option<CoseAlg> {
     }
 }
 
-fn serialize_private_key(key: &SlotKey, alg: CoseAlg, out: &mut Vec<u8>) -> CtapResult<()> {
-    match (key, alg) {
-        (SlotKey::P256(sk), CoseAlg::Es256) => {
-            let bytes = Zeroizing::new(sk.to_bytes());
-            out.extend_from_slice(&bytes);
-            Ok(())
-        }
-        (SlotKey::P384(sk), CoseAlg::Es384) => {
-            let bytes = Zeroizing::new(sk.to_bytes());
-            out.extend_from_slice(&bytes);
-            Ok(())
-        }
-        (SlotKey::Ed25519(sk), CoseAlg::EdDsa) => {
-            let bytes = Zeroizing::new(sk.to_bytes());
-            out.extend_from_slice(bytes.as_slice());
-            Ok(())
-        }
-        (SlotKey::Rsa(rsa_key), CoseAlg::Rs256) => {
-            let primes = rsa_key.primes();
-            if primes.len() < 2 {
-                return Err(CtapStatus::Other);
-            }
-            let p = Zeroizing::new(primes[0].to_be_bytes());
-            let q = Zeroizing::new(primes[1].to_be_bytes());
-            let e = rsa_key.e().to_be_bytes_trimmed_vartime();
-            write_len_prefixed(&p, out)?;
-            write_len_prefixed(&q, out)?;
-            write_len_prefixed(&e, out)?;
-            Ok(())
-        }
-        _ => Err(CtapStatus::UnsupportedAlgorithm),
-    }
-}
-
-fn deserialize_private_key(alg: CoseAlg, data: &[u8]) -> Option<SlotKey> {
-    match alg {
-        CoseAlg::Es256 => SlotKey::from_ec_scalar(KeyAlg::P256, data, None).ok(),
-        CoseAlg::Es384 => SlotKey::from_ec_scalar(KeyAlg::P384, data, None).ok(),
-        CoseAlg::EdDsa => SlotKey::from_ec_scalar(KeyAlg::Ed25519, data, None).ok(),
-        CoseAlg::Rs256 => {
-            let (p, rest) = read_len_prefixed(data)?;
-            let (q, rest) = read_len_prefixed(rest)?;
-            let (e, rest) = read_len_prefixed(rest)?;
-            if !rest.is_empty() {
-                return None;
-            }
-            SlotKey::from_rsa_components(RsaBits::Rsa2048, p, q, e, None, None, None).ok()
-        }
-        CoseAlg::EcdhEsHkdf256 => None,
-    }
-}
-
-fn write_len_prefixed(bytes: &[u8], out: &mut Vec<u8>) -> CtapResult<()> {
-    let len = u16::try_from(bytes.len()).map_err(|_| CtapStatus::InvalidLength)?;
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(bytes);
+/// Serialize a private key as a standard PKCS#8 `PrivateKeyInfo` DER document.
+fn serialize_private_key(key: &SlotKey, _alg: CoseAlg, out: &mut Vec<u8>) -> CtapResult<()> {
+    let der = key.to_pkcs8_der().map_err(|_| CtapStatus::Other)?;
+    out.extend_from_slice(&der);
     Ok(())
 }
 
-fn read_len_prefixed(data: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (len_bytes, rest) = data.split_at_checked(2)?;
-    let len = usize::from(u16::from_be_bytes([len_bytes[0], len_bytes[1]]));
-    rest.split_at_checked(len)
+/// Deserialize a private key from a PKCS#8 `PrivateKeyInfo` DER document.
+///
+/// The algorithm is identified by the PKCS#8 `AlgorithmIdentifier` OID, so the
+/// `alg` argument is unused and kept only for call-site symmetry.
+fn deserialize_private_key(_alg: CoseAlg, data: &[u8]) -> Option<SlotKey> {
+    SlotKey::from_pkcs8_der(data).ok()
 }

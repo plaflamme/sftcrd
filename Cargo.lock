@@ -457,6 +457,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
 dependencies = [
+ "pkcs8",
  "signature",
 ]
 
@@ -469,6 +470,7 @@ dependencies = [
  "curve25519-dalek",
  "ed25519",
  "rand_core",
+ "serde",
  "sha2",
  "signature",
  "subtle",
@@ -1217,6 +1219,7 @@ dependencies = [
 name = "sftcrd-key"
 version = "0.1.0"
 dependencies = [
+ "const-oid",
  "ecdsa",
  "ed25519-dalek",
  "elliptic-curve",
@@ -1229,6 +1232,7 @@ dependencies = [
  "rsa",
  "x25519-dalek",
  "x509-cert",
+ "zeroize",
 ]
 
 [[package]]

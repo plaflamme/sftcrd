@@ -5,6 +5,7 @@ edition = "2024"
 description = "Protocol-agnostic asymmetric slot keys and cryptographic operations for sftcrd applets."
 
 [dependencies]
+const-oid = { workspace = true }
 ecdsa = { workspace = true }
 ed25519-dalek = { workspace = true }
 elliptic-curve = { workspace = true }
@@ -17,6 +18,7 @@ rand = { workspace = true }
 rsa = { workspace = true }
 x25519-dalek = { workspace = true }
 x509-cert = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 

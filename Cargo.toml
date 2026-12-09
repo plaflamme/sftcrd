@@ -22,10 +22,11 @@ apdu-dispatch = "0.4"
 cbc = { version = "0.2", features = ["alloc"] }
 ciborium = "0.2"
 cipher = "0.5"
+const-oid = "0.10"
 clap = { version = "4", features = ["derive"] }
 des = "0.9"
 ecdsa = { version = "0.17.0", features = ["der"] }
-ed25519-dalek = { version = "3.0", features = ["rand_core"] }
+ed25519-dalek = { version = "3.0", features = ["alloc", "pkcs8", "rand_core"] }
 elliptic-curve = { version = "0.14", features = ["sec1", "pkcs8"] }
 figment = { version = "0.10", features = ["toml"] }
 hex = "0.4"
