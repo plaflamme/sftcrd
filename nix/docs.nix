@@ -14,7 +14,13 @@ let
 in
 pkgs.stdenv.mkDerivation {
   name = "sftcrd-docs";
-  src = ../.;
+  src = pkgs.lib.fileset.toSource {
+    root = ../.;
+    fileset = pkgs.lib.fileset.unions [
+      ../docs
+      ../README.md
+    ];
+  };
 
   nativeBuildInputs = [ pkgs.ndg ];
 
