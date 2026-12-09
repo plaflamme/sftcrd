@@ -1,9 +1,10 @@
 //! CTAP2 status and error codes (CTAP 2.1 Section 8.2).
 
 /// Status code returned as the first byte of every CTAP2 response.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
-pub enum CtapStatus {
+pub(crate) enum CtapStatus {
     /// Indicates successful response (`0x00`).
     Ok = 0x00,
     /// The command is not a valid CTAP command (`0x01`).
@@ -103,63 +104,8 @@ pub enum CtapStatus {
 impl CtapStatus {
     /// Return the wire byte for this status code.
     #[must_use]
-    pub const fn as_u8(self) -> u8 {
+    pub(crate) const fn as_u8(self) -> u8 {
         self as u8
-    }
-
-    /// Parse a CTAP2 wire status byte into a [`CtapStatus`].
-    #[must_use]
-    pub const fn from_u8(byte: u8) -> Option<Self> {
-        match byte {
-            0x00 => Some(Self::Ok),
-            0x01 => Some(Self::InvalidCommand),
-            0x02 => Some(Self::InvalidParameter),
-            0x03 => Some(Self::InvalidLength),
-            0x04 => Some(Self::InvalidSeq),
-            0x05 => Some(Self::Timeout),
-            0x06 => Some(Self::ChannelBusy),
-            0x0A => Some(Self::LockRequired),
-            0x0B => Some(Self::InvalidChannel),
-            0x11 => Some(Self::CborUnexpectedType),
-            0x12 => Some(Self::InvalidCbor),
-            0x14 => Some(Self::MissingParameter),
-            0x15 => Some(Self::LimitExceeded),
-            0x17 => Some(Self::FpDatabaseFull),
-            0x18 => Some(Self::LargeBlobStorageFull),
-            0x19 => Some(Self::CredentialExcluded),
-            0x21 => Some(Self::Processing),
-            0x22 => Some(Self::InvalidCredential),
-            0x23 => Some(Self::UserActionPending),
-            0x24 => Some(Self::OperationPending),
-            0x25 => Some(Self::NoOperations),
-            0x26 => Some(Self::UnsupportedAlgorithm),
-            0x27 => Some(Self::OperationDenied),
-            0x28 => Some(Self::KeyStoreFull),
-            0x2B => Some(Self::UnsupportedOption),
-            0x2C => Some(Self::InvalidOption),
-            0x2D => Some(Self::KeepaliveCancel),
-            0x2E => Some(Self::NoCredentials),
-            0x2F => Some(Self::UserActionTimeout),
-            0x30 => Some(Self::NotAllowed),
-            0x31 => Some(Self::PinInvalid),
-            0x32 => Some(Self::PinBlocked),
-            0x33 => Some(Self::PinAuthInvalid),
-            0x34 => Some(Self::PinAuthBlocked),
-            0x35 => Some(Self::PinNotSet),
-            0x36 => Some(Self::PinRequired),
-            0x37 => Some(Self::PinPolicyViolation),
-            0x38 => Some(Self::PinTokenExpired),
-            0x39 => Some(Self::RequestTooLarge),
-            0x3A => Some(Self::ActionTimeout),
-            0x3B => Some(Self::UpRequired),
-            0x3C => Some(Self::UvBlocked),
-            0x3D => Some(Self::IntegrityFailure),
-            0x3E => Some(Self::InvalidSubcommand),
-            0x3F => Some(Self::UvInvalid),
-            0x40 => Some(Self::UnauthorizedPermission),
-            0x7F => Some(Self::Other),
-            _ => None,
-        }
     }
 }
 

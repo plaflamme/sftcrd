@@ -17,38 +17,15 @@ use x509_cert::ext::{Extension, ToExtension as _};
 use x509_cert::spki::ObjectIdentifier;
 use x509_cert::time::Validity;
 
+use crate::Error;
 use crate::fido::Aaguid;
 use crate::status::{CtapResult, CtapStatus};
 
 /// FIDO `id-fido-gen-ce-aaguid` X.509 extension OID (`1.3.6.1.4.1.45724.1.1.4`).
 const OID_FIDO_AAGUID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.45724.1.1.4");
 
-/// Errors produced when generating or loading a FIDO2 [`Attestation`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AttestationError {
-    /// Provided attestation key is not a NIST P-256 key.
-    UnsupportedKeyAlgorithm,
-    /// Certificate builder or encoding failure.
-    CertificateGeneration(String),
-}
-
-impl fmt::Display for AttestationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnsupportedKeyAlgorithm => {
-                f.write_str("FIDO2 attestation requires a NIST P-256 key")
-            }
-            Self::CertificateGeneration(msg) => {
-                write!(f, "failed to build attestation certificate: {msg}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for AttestationError {}
-
 /// FIDO2 attestation key pair (NIST P-256) and its X.509 v3 certificate.
-pub struct Attestation {
+pub(crate) struct Attestation {
     secret_key: elliptic_curve::SecretKey<p256::NistP256>,
     cert: x509_cert::Certificate,
 }
@@ -67,23 +44,19 @@ impl Attestation {
     ///
     /// # Errors
     ///
-    /// Returns [`AttestationError::CertificateGeneration`] if X.509 construction or signing fails.
-    pub fn generate(aaguid: Aaguid) -> Result<Self, AttestationError> {
+    /// Returns [`Error::CertificateGeneration`] if X.509 construction or signing fails.
+    pub(crate) fn generate(aaguid: Aaguid) -> Result<Self, Error> {
         let secret_key =
             elliptic_curve::SecretKey::<p256::NistP256>::generate_from_rng(&mut rand::rng());
         let signing = ecdsa::SigningKey::<p256::NistP256>::from(&secret_key);
-        let validity = Validity::from_now(Duration::from_hours(24 * 365 * 10))
-            .map_err(|e| AttestationError::CertificateGeneration(e.to_string()))?;
-        let spki = x509_cert::SubjectPublicKeyInfo::from_key(&secret_key.public_key())
-            .map_err(|e| AttestationError::CertificateGeneration(e.to_string()))?;
+        let validity = Validity::from_now(Duration::from_hours(24 * 365 * 10))?;
+        let spki = x509_cert::SubjectPublicKeyInfo::from_key(&secret_key.public_key())?;
         let serial = x509_cert::serial_number::SerialNumber::generate(&mut rand::rng());
 
-        let cert = CertificateBuilder::new(FidoAttestationProfile { aaguid }, serial, validity, spki)
-            .map_err(|e| AttestationError::CertificateGeneration(e.to_string()))?
+        let cert = CertificateBuilder::new(FidoAttestationProfile { aaguid }, serial, validity, spki)?
             .build::<ecdsa::SigningKey<p256::NistP256>, ecdsa::der::Signature<p256::NistP256>>(
                 &signing,
-            )
-            .map_err(|e| AttestationError::CertificateGeneration(e.to_string()))?;
+            )?;
 
         Ok(Self { secret_key, cert })
     }
@@ -92,17 +65,17 @@ impl Attestation {
     ///
     /// # Errors
     ///
-    /// Returns [`AttestationError::UnsupportedKeyAlgorithm`] if `key` is not [`SlotKey::P256`].
-    pub fn from_parts(key: SlotKey, cert: x509_cert::Certificate) -> Result<Self, AttestationError> {
+    /// Returns [`Error::UnsupportedKeyAlgorithm`] if `key` is not [`SlotKey::P256`].
+    pub(crate) fn from_parts(key: SlotKey, cert: x509_cert::Certificate) -> Result<Self, Error> {
         let SlotKey::P256(secret_key) = key else {
-            return Err(AttestationError::UnsupportedKeyAlgorithm);
+            return Err(Error::UnsupportedKeyAlgorithm);
         };
         Ok(Self { secret_key, cert })
     }
 
     /// Return the X.509 attestation certificate.
     #[must_use]
-    pub const fn cert(&self) -> &x509_cert::Certificate {
+    pub(crate) const fn cert(&self) -> &x509_cert::Certificate {
         &self.cert
     }
 
@@ -181,7 +154,7 @@ mod tests {
         let ed_key = SlotKey::generate(sftcrd_key::KeyAlg::Ed25519).unwrap();
         assert_eq!(
             Attestation::from_parts(ed_key, att.cert().clone()).unwrap_err(),
-            AttestationError::UnsupportedKeyAlgorithm
+            Error::UnsupportedKeyAlgorithm
         );
     }
 }

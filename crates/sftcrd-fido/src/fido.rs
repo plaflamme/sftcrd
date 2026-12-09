@@ -29,24 +29,24 @@ const VENDOR_CMD_LAST: u8 = 0xBF;
 
 /// 16-byte Authenticator Attestation GUID (AAGUID).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Aaguid([u8; 16]);
+pub(crate) struct Aaguid([u8; 16]);
 
 impl Aaguid {
     /// Default `sftcrd` FIDO2 AAGUID.
-    pub const DEFAULT: Self = Self([
+    pub(crate) const DEFAULT: Self = Self([
         0x53, 0x46, 0x54, 0x43, 0x52, 0x44, 0x46, 0x32, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x01,
     ]);
 
     /// Construct an [`Aaguid`] from 16 raw bytes.
     #[must_use]
-    pub const fn new(bytes: [u8; 16]) -> Self {
+    pub(crate) const fn new(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
 
     /// Borrow the 16 raw AAGUID bytes.
     #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; 16] {
+    pub(crate) const fn as_bytes(&self) -> &[u8; 16] {
         &self.0
     }
 }
@@ -129,10 +129,10 @@ pub enum UserPresencePolicy {
     #[default]
     #[serde(rename = "accept", alias = "always_accept")]
     AlwaysAccept,
-    /// Reject user-presence checks with [`CtapStatus::OperationDenied`].
+    /// Reject user-presence checks with `CTAP2_ERR_OPERATION_DENIED` (`0x27`).
     #[serde(rename = "deny", alias = "always_deny")]
     AlwaysDeny,
-    /// Fail user-presence checks with [`CtapStatus::UserActionTimeout`].
+    /// Fail user-presence checks with `CTAP2_ERR_USER_ACTION_TIMEOUT` (`0x2F`).
     #[serde(rename = "timeout")]
     Timeout,
 }
@@ -151,7 +151,7 @@ impl UserPresencePolicy {
 ///
 /// Command `0x41` (CTAP 2.1\_PRE `credentialMgmtPreview`) is handled natively
 /// by [`FidoApplet`] before consulting a registered [`VendorHandler`].
-pub trait VendorHandler: Send {
+pub(crate) trait VendorHandler: Send {
     /// Handle a vendor command byte in `0x40..=0xBF` with its raw parameter bytes.
     ///
     /// # Errors
@@ -254,7 +254,7 @@ impl FidoApplet {
 
     /// Override the authenticator's [`Aaguid`].
     #[must_use]
-    pub const fn with_aaguid(mut self, aaguid: Aaguid) -> Self {
+    pub(crate) const fn with_aaguid(mut self, aaguid: Aaguid) -> Self {
         self.aaguid = aaguid;
         self
     }
@@ -268,7 +268,7 @@ impl FidoApplet {
 
     /// Install a custom [`Attestation`] key and certificate.
     #[must_use]
-    pub fn with_attestation(mut self, attestation: Attestation) -> Self {
+    pub(crate) fn with_attestation(mut self, attestation: Attestation) -> Self {
         self.attestation = attestation;
         self
     }
@@ -281,8 +281,9 @@ impl FidoApplet {
     }
 
     /// Register a [`VendorHandler`] for CTAP2 vendor commands (`0x40..=0xBF`, excluding `0x41`).
+    #[cfg(test)]
     #[must_use]
-    pub fn with_vendor_handler(mut self, handler: impl VendorHandler + 'static) -> Self {
+    pub(crate) fn with_vendor_handler(mut self, handler: impl VendorHandler + 'static) -> Self {
         self.vendor_handler = Some(Box::new(handler));
         self
     }
@@ -312,8 +313,9 @@ impl FidoApplet {
     }
 
     /// Return the authenticator's [`Aaguid`].
+    #[cfg(test)]
     #[must_use]
-    pub const fn aaguid(&self) -> Aaguid {
+    pub(crate) const fn aaguid(&self) -> Aaguid {
         self.aaguid
     }
 
@@ -345,8 +347,9 @@ impl FidoApplet {
     }
 
     /// Borrow the authenticator's [`Attestation`] material.
+    #[cfg(test)]
     #[must_use]
-    pub const fn attestation(&self) -> &Attestation {
+    pub(crate) const fn attestation(&self) -> &Attestation {
         &self.attestation
     }
 
