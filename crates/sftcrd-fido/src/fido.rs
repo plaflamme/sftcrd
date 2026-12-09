@@ -6,13 +6,10 @@ use serde_indexed::SerializeIndexed;
 use zeroize::Zeroizing;
 
 use crate::attest::Attestation;
-use crate::auth_config;
 use crate::cbor;
 use crate::cose::CoseAlg;
-use crate::cred_mgmt::{self, CredMgmtEnumeration};
 use crate::credential::CredentialStore;
-use crate::get_assertion::{self, PendingAssertions};
-use crate::make_credential;
+use crate::pending::PendingOperation;
 use crate::pin::{PinProtocol, PinState};
 use crate::status::{CtapResult, CtapStatus};
 
@@ -194,28 +191,20 @@ impl CtapCommand {
             _ => None,
         }
     }
-
-    const fn is_cred_mgmt(self) -> bool {
-        matches!(
-            self,
-            Self::CredentialManagement | Self::CredentialManagementPreview
-        )
-    }
 }
 
-/// Pure-Rust CTAP2 authenticator state machine.
+/// Pure-Rust CTAP2 authenticator applet.
 pub struct FidoApplet {
-    aaguid: Aaguid,
-    firmware_version: u32,
-    attestation: Attestation,
-    up_policy: UserPresencePolicy,
-    wrapping_secret: Zeroizing<[u8; 32]>,
-    pin: PinState,
-    always_uv: bool,
-    credentials: CredentialStore,
-    pending_assertions: Option<PendingAssertions>,
-    cred_mgmt_state: Option<CredMgmtEnumeration>,
-    vendor_handler: Option<Box<dyn VendorHandler>>,
+    pub(crate) aaguid: Aaguid,
+    pub(crate) firmware_version: u32,
+    pub(crate) attestation: Attestation,
+    pub(crate) up_policy: UserPresencePolicy,
+    pub(crate) wrapping_secret: Zeroizing<[u8; 32]>,
+    pub(crate) pin: PinState,
+    pub(crate) always_uv: bool,
+    pub(crate) credentials: CredentialStore,
+    pub(crate) pending: PendingOperation,
+    pub(crate) vendor_handler: Option<Box<dyn VendorHandler>>,
 }
 
 impl Default for FidoApplet {
@@ -243,8 +232,7 @@ impl FidoApplet {
             pin: PinState::new(),
             always_uv: false,
             credentials: CredentialStore::new(DEFAULT_MAX_DISCOVERABLE_CREDENTIALS),
-            pending_assertions: None,
-            cred_mgmt_state: None,
+            pending: PendingOperation::Idle,
             vendor_handler: None,
         }
     }
@@ -330,8 +318,7 @@ impl FidoApplet {
     /// persistent credentials or PIN configuration.
     pub fn power_cycle(&mut self) {
         self.pin.power_cycle();
-        self.pending_assertions = None;
-        self.cred_mgmt_state = None;
+        self.pending.clear();
     }
 
     /// Borrow the authenticator's [`Attestation`] material.
@@ -355,63 +342,27 @@ impl FidoApplet {
             return vec![CtapStatus::InvalidLength.as_u8()];
         };
 
-        let cmd = CtapCommand::from_u8(cmd_byte);
-        if cmd != Some(CtapCommand::GetNextAssertion) {
-            self.pending_assertions = None;
-        }
-        if !cmd.is_some_and(CtapCommand::is_cred_mgmt) {
-            self.cred_mgmt_state = None;
-        }
-
-        let result = match cmd {
-            Some(CtapCommand::MakeCredential) => make_credential::handle_make_credential(
-                params,
-                self.aaguid,
-                &self.attestation,
-                self.up_policy,
-                &self.wrapping_secret,
-                &self.pin,
-                self.always_uv,
-                &mut self.credentials,
-            )
-            .map(Some),
-            Some(CtapCommand::GetAssertion) => get_assertion::handle_get_assertion(
-                params,
-                self.up_policy,
-                &self.wrapping_secret,
-                &self.pin,
-                self.always_uv,
-                &mut self.credentials,
-                &mut self.pending_assertions,
-            )
-            .map(Some),
+        let result = match CtapCommand::from_u8(cmd_byte) {
+            Some(CtapCommand::MakeCredential) => self.handle_make_credential(params).map(Some),
+            Some(CtapCommand::GetAssertion) => self.handle_get_assertion(params).map(Some),
             Some(CtapCommand::GetInfo) => self.handle_get_info(params).map(Some),
-            Some(CtapCommand::ClientPin) => self.pin.handle_client_pin(params),
+            Some(CtapCommand::ClientPin) => self.handle_client_pin(params),
             Some(CtapCommand::Selection) => self.handle_selection(params).map(|()| None),
             Some(CtapCommand::Reset) => self.handle_reset(params).map(|()| None),
-            Some(CtapCommand::GetNextAssertion) => {
-                get_assertion::handle_get_next_assertion(params, &mut self.pending_assertions)
-                    .map(Some)
-            }
+            Some(CtapCommand::GetNextAssertion) => self.handle_get_next_assertion(params).map(Some),
             Some(CtapCommand::CredentialManagement | CtapCommand::CredentialManagementPreview) => {
-                cred_mgmt::handle_credential_management(
-                    params,
-                    &self.pin,
-                    &mut self.credentials,
-                    &mut self.cred_mgmt_state,
-                )
+                self.handle_credential_management(params)
             }
             Some(CtapCommand::AuthenticatorConfig) => {
-                auth_config::handle_authenticator_config(params, &mut self.pin, &mut self.always_uv)
-                    .map(|()| None)
+                self.handle_authenticator_config(params).map(|()| None)
             }
             None if (VENDOR_CMD_FIRST..=VENDOR_CMD_LAST).contains(&cmd_byte) => {
-                match &mut self.vendor_handler {
-                    Some(handler) => handler.handle_vendor_command(cmd_byte, params),
-                    None => Err(CtapStatus::InvalidCommand),
-                }
+                self.handle_vendor_command(cmd_byte, params)
             }
-            None => Err(CtapStatus::InvalidCommand),
+            None => {
+                self.pending.clear();
+                Err(CtapStatus::InvalidCommand)
+            }
         };
 
         match result {
@@ -426,72 +377,121 @@ impl FidoApplet {
         }
     }
 
-    fn handle_get_info(&self, params: &[u8]) -> CtapResult<Vec<u8>> {
-        if !params.is_empty() {
-            return Err(CtapStatus::InvalidLength);
-        }
-
-        tracing::debug!("ctap2 authenticatorGetInfo");
-
-        let response = GetInfoResponse {
-            versions: vec!["FIDO_2_0", "FIDO_2_1_PRE", "FIDO_2_1"],
-            extensions: vec!["credProtect", "hmac-secret", "minPinLength"],
-            aaguid: self.aaguid.as_bytes(),
-            options: GetInfoOptions {
-                rk: true,
-                up: true,
-                plat: false,
-                always_uv: self.always_uv,
-                cred_mgmt: true,
-                credential_mgmt_preview: true,
-                authnr_cfg: true,
-                client_pin: self.pin.is_pin_set(),
-                pin_uv_auth_token: true,
-            },
-            max_msg_size: DEFAULT_MAX_MSG_SIZE,
-            pin_uv_auth_protocols: vec![PinProtocol::V2, PinProtocol::V1],
-            max_credential_count_in_list: DEFAULT_MAX_CREDENTIAL_COUNT_IN_LIST,
-            max_credential_id_length: DEFAULT_MAX_CREDENTIAL_ID_LENGTH,
-            transports: vec!["usb", "nfc"],
-            algorithms: CoseAlg::SUPPORTED_CREDENTIAL_ALGS
-                .into_iter()
-                .map(|alg| PubKeyCredParamEntry {
-                    alg,
-                    cred_type: "public-key",
-                })
-                .collect(),
-            force_pin_change: self.pin.force_pin_change(),
-            min_pin_length: self.pin.min_pin_length(),
-            firmware_version: self.firmware_version,
-            remaining_discoverable_credentials: self.credentials.remaining_discoverable(),
-        };
-
-        cbor::encode(&response)
+    fn handle_get_info(&mut self, params: &[u8]) -> CtapResult<Vec<u8>> {
+        self.pending.clear();
+        handle_get_info(
+            params,
+            self.aaguid,
+            self.firmware_version,
+            &self.pin,
+            self.always_uv,
+            &self.credentials,
+        )
     }
 
-    fn handle_selection(&self, params: &[u8]) -> CtapResult<()> {
-        if !params.is_empty() {
-            return Err(CtapStatus::InvalidLength);
-        }
-        tracing::debug!("ctap2 authenticatorSelection");
-        self.up_policy.check()
+    fn handle_selection(&mut self, params: &[u8]) -> CtapResult<()> {
+        self.pending.clear();
+        handle_selection(params, self.up_policy)
     }
 
     fn handle_reset(&mut self, params: &[u8]) -> CtapResult<()> {
-        if !params.is_empty() {
-            return Err(CtapStatus::InvalidLength);
-        }
-        tracing::debug!("ctap2 authenticatorReset");
-        self.up_policy.check()?;
-
-        self.credentials.clear();
-        self.pending_assertions = None;
-        self.cred_mgmt_state = None;
-        self.pin.reset();
-        self.always_uv = false;
-        self.wrapping_secret = generate_wrapping_secret();
-        Ok(())
+        self.pending.clear();
+        handle_reset(
+            params,
+            self.up_policy,
+            &mut self.credentials,
+            &mut self.pin,
+            &mut self.always_uv,
+            &mut self.wrapping_secret,
+        )
     }
+
+    fn handle_vendor_command(&mut self, cmd_byte: u8, params: &[u8]) -> CtapResult<Option<Vec<u8>>> {
+        self.pending.clear();
+        match &mut self.vendor_handler {
+            Some(handler) => handler.handle_vendor_command(cmd_byte, params),
+            None => Err(CtapStatus::InvalidCommand),
+        }
+    }
+}
+
+fn handle_get_info(
+    params: &[u8],
+    aaguid: Aaguid,
+    firmware_version: u32,
+    pin: &PinState,
+    always_uv: bool,
+    credentials: &CredentialStore,
+) -> CtapResult<Vec<u8>> {
+    if !params.is_empty() {
+        return Err(CtapStatus::InvalidLength);
+    }
+
+    tracing::debug!("ctap2 authenticatorGetInfo");
+
+    let response = GetInfoResponse {
+        versions: vec!["FIDO_2_0", "FIDO_2_1_PRE", "FIDO_2_1"],
+        extensions: vec!["credProtect", "hmac-secret", "minPinLength"],
+        aaguid: aaguid.as_bytes(),
+        options: GetInfoOptions {
+            rk: true,
+            up: true,
+            plat: false,
+            always_uv,
+            cred_mgmt: true,
+            credential_mgmt_preview: true,
+            authnr_cfg: true,
+            client_pin: pin.is_pin_set(),
+            pin_uv_auth_token: true,
+        },
+        max_msg_size: DEFAULT_MAX_MSG_SIZE,
+        pin_uv_auth_protocols: vec![PinProtocol::V2, PinProtocol::V1],
+        max_credential_count_in_list: DEFAULT_MAX_CREDENTIAL_COUNT_IN_LIST,
+        max_credential_id_length: DEFAULT_MAX_CREDENTIAL_ID_LENGTH,
+        transports: vec!["usb", "nfc"],
+        algorithms: CoseAlg::SUPPORTED_CREDENTIAL_ALGS
+            .into_iter()
+            .map(|alg| PubKeyCredParamEntry {
+                alg,
+                cred_type: "public-key",
+            })
+            .collect(),
+        force_pin_change: pin.force_pin_change(),
+        min_pin_length: pin.min_pin_length(),
+        firmware_version,
+        remaining_discoverable_credentials: credentials.remaining_discoverable(),
+    };
+
+    cbor::encode(&response)
+}
+
+fn handle_selection(params: &[u8], up_policy: UserPresencePolicy) -> CtapResult<()> {
+    if !params.is_empty() {
+        return Err(CtapStatus::InvalidLength);
+    }
+    tracing::debug!("ctap2 authenticatorSelection");
+    up_policy.check()
+}
+
+fn handle_reset(
+    params: &[u8],
+    up_policy: UserPresencePolicy,
+    credentials: &mut CredentialStore,
+    pin: &mut PinState,
+    always_uv: &mut bool,
+    wrapping_secret: &mut Zeroizing<[u8; 32]>,
+) -> CtapResult<()> {
+    if !params.is_empty() {
+        return Err(CtapStatus::InvalidLength);
+    }
+    tracing::debug!("ctap2 authenticatorReset");
+    up_policy.check()?;
+
+    credentials.clear();
+    pin.reset();
+    *always_uv = false;
+    *wrapping_secret = generate_wrapping_secret();
+    Ok(())
 }
 
 fn generate_wrapping_secret() -> Zeroizing<[u8; 32]> {

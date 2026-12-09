@@ -12,6 +12,8 @@ use crate::cose::CoseKey;
 use crate::credential::{
     CredProtect, CredentialStore, PublicKeyCredentialDescriptor, RpEntity, RpIdHash, UserEntity,
 };
+use crate::fido::FidoApplet;
+use crate::pending::PendingOperation;
 use crate::pin::{PinPermissions, PinProtocol, PinState};
 use crate::status::{CtapResult, CtapStatus};
 
@@ -119,8 +121,24 @@ enum EnumerationKind {
     Credentials(VecDeque<EnumeratedCredential>),
 }
 
-/// Dispatch a CTAP 2.1 `authenticatorCredentialManagement` (`0x0A` / `0x41`) request.
-pub(crate) fn handle_credential_management(
+impl FidoApplet {
+    /// Dispatch a CTAP 2.1 `authenticatorCredentialManagement` (`0x0A` / `0x41`) request.
+    pub(crate) fn handle_credential_management(
+        &mut self,
+        params: &[u8],
+    ) -> CtapResult<Option<Vec<u8>>> {
+        let mut state = match std::mem::take(&mut self.pending) {
+            PendingOperation::CredMgmt(enumeration) => Some(enumeration),
+            PendingOperation::Idle | PendingOperation::Assertions(_) => None,
+        };
+        let result =
+            handle_credential_management(params, &self.pin, &mut self.credentials, &mut state);
+        self.pending = state.map_or(PendingOperation::Idle, PendingOperation::CredMgmt);
+        result
+    }
+}
+
+fn handle_credential_management(
     params: &[u8],
     pin: &PinState,
     credentials: &mut CredentialStore,

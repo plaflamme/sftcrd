@@ -20,6 +20,7 @@ mod error;
 mod fido;
 mod get_assertion;
 mod make_credential;
+mod pending;
 mod pin;
 mod status;
 

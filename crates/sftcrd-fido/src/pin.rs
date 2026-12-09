@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::cbor;
 use crate::cose::{CoseAlg, CoseKey};
+use crate::fido::FidoApplet;
 use crate::status::{CtapResult, CtapStatus};
 
 const AES_BLOCK_LEN: usize = 16;
@@ -308,6 +309,14 @@ pub(crate) struct PinState {
     active_token: Option<PinToken>,
 }
 
+impl FidoApplet {
+    /// Dispatch a CTAP2 `authenticatorClientPIN` (`0x06`) request.
+    pub(crate) fn handle_client_pin(&mut self, params: &[u8]) -> CtapResult<Option<Vec<u8>>> {
+        self.pending.clear();
+        self.pin.handle_client_pin(params)
+    }
+}
+
 impl PinState {
     /// Initialize factory-fresh PIN state with a freshly generated ephemeral P-256 keypair.
     pub(crate) fn new() -> Self {
@@ -446,7 +455,7 @@ impl PinState {
     }
 
     /// Dispatch a CTAP2 `authenticatorClientPIN` (`0x06`) request.
-    pub(crate) fn handle_client_pin(&mut self, params: &[u8]) -> CtapResult<Option<Vec<u8>>> {
+    fn handle_client_pin(&mut self, params: &[u8]) -> CtapResult<Option<Vec<u8>>> {
         let req: ClientPinRequest = cbor::decode(params)?;
 
         tracing::debug!(protocol = ?req.protocol, subcmd = ?req.subcommand, "ctap2 authenticatorClientPIN");
