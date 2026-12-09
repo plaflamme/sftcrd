@@ -328,7 +328,7 @@ fn check_exclude_list(
         }
         let id = desc.id.as_bytes();
         if credentials.find_discoverable_by_id(rp_id, id).is_some()
-            || Credential::unwrap(wrapping_secret, id, rp_id_hash).is_some()
+            || Credential::from_wrapped(wrapping_secret, id, rp_id_hash).is_some()
         {
             return Err(CtapStatus::CredentialExcluded);
         }

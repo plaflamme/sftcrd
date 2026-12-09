@@ -365,7 +365,7 @@ fn find_matching_credentials(
                     seen.push(id);
                     matched.push(MatchedCredential::Discoverable(idx));
                 }
-            } else if let Some(cred) = Credential::unwrap(wrapping_secret, id, rp_id_hash)
+            } else if let Some(cred) = Credential::from_wrapped(wrapping_secret, id, rp_id_hash)
                 && cred.cred_protect().allows_assertion(true, uv_performed)
             {
                 seen.push(id);

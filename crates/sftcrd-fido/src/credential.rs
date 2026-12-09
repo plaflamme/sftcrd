@@ -232,16 +232,39 @@ impl Credential {
         hmac_secret_key: Option<Zeroizing<[u8; 32]>>,
     ) -> CtapResult<Self> {
         let key = SlotKey::generate(cose_alg.to_key_alg()).map_err(|_| CtapStatus::Other)?;
-        let id = wrap_credential_blob(
-            wrapping_secret,
-            rp_id_hash,
-            &key,
-            cose_alg,
-            cred_protect,
-            hmac_secret_key.as_deref(),
-        )?;
+
+        // Encrypt and authenticate into an opaque wrapped CredentialId.
+        // Format: `version(1) || iv(16) || aes256_cbc_pkcs7(plaintext) || hmac_sha256_tag(32)`.
+        let mut plaintext = Zeroizing::new(Vec::with_capacity(128));
+        plaintext.extend_from_slice(rp_id_hash.as_bytes());
+        plaintext.push(alg_to_tag(cose_alg)?);
+        plaintext.push(cred_protect.as_u8());
+
+        if let Some(secret) = hmac_secret_key.as_deref() {
+            plaintext.push(1);
+            plaintext.extend_from_slice(secret);
+        } else {
+            plaintext.push(0);
+        }
+
+        serialize_private_key(&key, cose_alg, &mut plaintext)?;
+
+        let (enc_key, mac_key) = derive_wrap_keys(wrapping_secret);
+        let mut iv = [0u8; WRAP_IV_LEN];
+        rand::rng().fill_bytes(&mut iv);
+
+        let ciphertext = cbc::Encryptor::<Aes256>::new((&*enc_key).into(), (&iv).into())
+            .encrypt_padded_vec::<Pkcs7>(&plaintext);
+
+        let mut blob = Vec::with_capacity(1 + WRAP_IV_LEN + ciphertext.len() + WRAP_TAG_LEN);
+        blob.push(WRAP_VERSION);
+        blob.extend_from_slice(&iv);
+        blob.extend_from_slice(&ciphertext);
+        let tag = hmac_sha256(mac_key.as_ref(), &blob);
+        blob.extend_from_slice(&tag);
+
         Ok(Self {
-            id,
+            id: CredentialId::new(blob),
             key,
             cose_alg,
             cred_protect,
@@ -315,12 +338,72 @@ impl Credential {
     ///
     /// Returns `None` if the blob was not created by this authenticator, was tampered with,
     /// or belongs to a different Relying Party.
-    pub(crate) fn unwrap(
+    pub(crate) fn from_wrapped(
         wrapping_secret: &[u8; 32],
         cred_id: &[u8],
         expected_rp_id_hash: RpIdHash,
     ) -> Option<Self> {
-        unwrap_credential_blob(wrapping_secret, cred_id, expected_rp_id_hash)
+        let min_len = 1 + WRAP_IV_LEN + 16 + WRAP_TAG_LEN;
+        if cred_id.len() < min_len || cred_id[0] != WRAP_VERSION {
+            return None;
+        }
+
+        let (body, tag) = cred_id.split_at(cred_id.len() - WRAP_TAG_LEN);
+        let (enc_key, mac_key) = derive_wrap_keys(wrapping_secret);
+        let expected_tag = hmac_sha256(mac_key.as_ref(), body);
+        if !bool::from(expected_tag.as_slice().ct_eq(tag)) {
+            return None;
+        }
+
+        let iv: &[u8; WRAP_IV_LEN] = body[1..=WRAP_IV_LEN].try_into().ok()?;
+        let ciphertext = &body[1 + WRAP_IV_LEN..];
+        if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
+            return None;
+        }
+
+        let plaintext = Zeroizing::new(
+            cbc::Decryptor::<Aes256>::new((&*enc_key).into(), iv.into())
+                .decrypt_padded_vec::<Pkcs7>(ciphertext)
+                .ok()?,
+        );
+
+        if plaintext.len() < 35 {
+            return None;
+        }
+
+        let rp_hash_bytes: [u8; 32] = plaintext[..32].try_into().ok()?;
+        if RpIdHash::from_bytes(rp_hash_bytes) != expected_rp_id_hash {
+            return None;
+        }
+
+        let cose_alg = tag_to_alg(plaintext[32])?;
+        let cred_protect = CredProtect::from_u8(plaintext[33]).ok()?;
+        let has_hmac = plaintext[34];
+        let mut cursor = 35;
+
+        let hmac_secret_key = match has_hmac {
+            0 => None,
+            1 => {
+                if plaintext.len() < cursor + 32 {
+                    return None;
+                }
+                let mut key_bytes = Zeroizing::new([0u8; 32]);
+                key_bytes.copy_from_slice(&plaintext[cursor..cursor + 32]);
+                cursor += 32;
+                Some(key_bytes)
+            }
+            _ => return None,
+        };
+
+        let key = deserialize_private_key(cose_alg, &plaintext[cursor..])?;
+
+        Some(Credential {
+            id: CredentialId::new(cred_id.to_vec()),
+            key,
+            cose_alg,
+            cred_protect,
+            hmac_secret_key,
+        })
     }
 }
 
@@ -557,116 +640,6 @@ pub(crate) fn build_auth_data<E: Serialize>(
     }
 
     Ok(out)
-}
-
-/// Encrypt and authenticate a non-resident credential into an opaque [`CredentialId`].
-///
-/// Format: `version(1) || iv(16) || aes256_cbc_pkcs7(plaintext) || hmac_sha256_tag(32)`.
-fn wrap_credential_blob(
-    wrapping_secret: &[u8; 32],
-    rp_id_hash: RpIdHash,
-    key: &SlotKey,
-    cose_alg: CoseAlg,
-    cred_protect: CredProtect,
-    hmac_secret_key: Option<&[u8; 32]>,
-) -> CtapResult<CredentialId> {
-    let mut plaintext = Zeroizing::new(Vec::with_capacity(128));
-    plaintext.extend_from_slice(rp_id_hash.as_bytes());
-    plaintext.push(alg_to_tag(cose_alg)?);
-    plaintext.push(cred_protect.as_u8());
-
-    if let Some(secret) = hmac_secret_key {
-        plaintext.push(1);
-        plaintext.extend_from_slice(secret);
-    } else {
-        plaintext.push(0);
-    }
-
-    serialize_private_key(key, cose_alg, &mut plaintext)?;
-
-    let (enc_key, mac_key) = derive_wrap_keys(wrapping_secret);
-    let mut iv = [0u8; WRAP_IV_LEN];
-    rand::rng().fill_bytes(&mut iv);
-
-    let ciphertext = cbc::Encryptor::<Aes256>::new((&*enc_key).into(), (&iv).into())
-        .encrypt_padded_vec::<Pkcs7>(&plaintext);
-
-    let mut blob = Vec::with_capacity(1 + WRAP_IV_LEN + ciphertext.len() + WRAP_TAG_LEN);
-    blob.push(WRAP_VERSION);
-    blob.extend_from_slice(&iv);
-    blob.extend_from_slice(&ciphertext);
-    let tag = hmac_sha256(mac_key.as_ref(), &blob);
-    blob.extend_from_slice(&tag);
-
-    Ok(CredentialId::new(blob))
-}
-
-fn unwrap_credential_blob(
-    wrapping_secret: &[u8; 32],
-    cred_id: &[u8],
-    expected_rp_id_hash: RpIdHash,
-) -> Option<Credential> {
-    let min_len = 1 + WRAP_IV_LEN + 16 + WRAP_TAG_LEN;
-    if cred_id.len() < min_len || cred_id[0] != WRAP_VERSION {
-        return None;
-    }
-
-    let (body, tag) = cred_id.split_at(cred_id.len() - WRAP_TAG_LEN);
-    let (enc_key, mac_key) = derive_wrap_keys(wrapping_secret);
-    let expected_tag = hmac_sha256(mac_key.as_ref(), body);
-    if !bool::from(expected_tag.as_slice().ct_eq(tag)) {
-        return None;
-    }
-
-    let iv: &[u8; WRAP_IV_LEN] = body[1..=WRAP_IV_LEN].try_into().ok()?;
-    let ciphertext = &body[1 + WRAP_IV_LEN..];
-    if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
-        return None;
-    }
-
-    let plaintext = Zeroizing::new(
-        cbc::Decryptor::<Aes256>::new((&*enc_key).into(), iv.into())
-            .decrypt_padded_vec::<Pkcs7>(ciphertext)
-            .ok()?,
-    );
-
-    if plaintext.len() < 35 {
-        return None;
-    }
-
-    let rp_hash_bytes: [u8; 32] = plaintext[..32].try_into().ok()?;
-    if RpIdHash::from_bytes(rp_hash_bytes) != expected_rp_id_hash {
-        return None;
-    }
-
-    let cose_alg = tag_to_alg(plaintext[32])?;
-    let cred_protect = CredProtect::from_u8(plaintext[33]).ok()?;
-    let has_hmac = plaintext[34];
-    let mut cursor = 35;
-
-    let hmac_secret_key = match has_hmac {
-        0 => None,
-        1 => {
-            if plaintext.len() < cursor + 32 {
-                return None;
-            }
-            let mut key_bytes = Zeroizing::new([0u8; 32]);
-            key_bytes.copy_from_slice(&plaintext[cursor..cursor + 32]);
-            cursor += 32;
-            Some(key_bytes)
-        }
-        _ => return None,
-    };
-
-    let key = deserialize_private_key(cose_alg, &plaintext[cursor..])?;
-
-    Some(Credential {
-        id: CredentialId::new(cred_id.to_vec()),
-        key,
-        cose_alg,
-        cred_protect,
-        hmac_secret_key,
-    })
 }
 
 fn derive_wrap_keys(wrapping_secret: &[u8; 32]) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
