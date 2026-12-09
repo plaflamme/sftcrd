@@ -9,6 +9,13 @@ let
   keyroostctl = args.keyroostctl;
   mkChecks =
     suite: extraPackages:
+    let
+      suiteDir = ./${suite};
+      commonModule = suiteDir + "/common.nix";
+      testNames = map (name: pkgs.lib.strings.removeSuffix ".nix" name) (
+        builtins.filter (name: name != "common.nix") (builtins.attrNames (builtins.readDir suiteDir))
+      );
+    in
     builtins.listToAttrs (
       map
         (test: {
@@ -17,9 +24,11 @@ let
 
             name = "${suite}-${test}";
 
-            imports = [
-              ./${suite}/${test}.nix
-            ];
+            imports =
+              pkgs.lib.optional (builtins.pathExists commonModule) commonModule
+              ++ [
+                ./${suite}/${test}.nix
+              ];
 
             sshBackdoor.enable = true;
 
@@ -69,11 +78,7 @@ let
             '';
           };
         })
-        (
-          map (name: pkgs.lib.strings.removeSuffix ".nix" name) (
-            builtins.attrNames (builtins.readDir ./${suite})
-          )
-        )
+        testNames
     );
 in
 pkgs.lib.optionalAttrs (system == "x86_64-linux") (
@@ -83,6 +88,10 @@ pkgs.lib.optionalAttrs (system == "x86_64-linux") (
     pkgs.opensc
     pkgs.yubico-piv-tool
     pkgs.gnupg
+  ]
+  // mkChecks "fido" [
+    pkgs.libfido2
+    pkgs.openssh
   ]
 )
 // pkgs.lib.optionalAttrs (system == "aarch64-darwin") {
