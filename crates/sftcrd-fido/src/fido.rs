@@ -9,13 +9,16 @@ use crate::attest::Attestation;
 use crate::auth_config;
 use crate::cbor;
 use crate::cose::CoseAlg;
+use crate::credential::CredentialStore;
+use crate::get_assertion::{self, PendingAssertions};
+use crate::make_credential;
 use crate::pin::{PinProtocol, PinState};
 use crate::status::{CtapResult, CtapStatus};
 
 const DEFAULT_FIRMWARE_VERSION: u32 = 0x0001_0000;
 const DEFAULT_MAX_MSG_SIZE: u32 = 2048;
 const DEFAULT_MAX_CREDENTIAL_COUNT_IN_LIST: u32 = 16;
-const DEFAULT_MAX_CREDENTIAL_ID_LENGTH: u32 = 256;
+const DEFAULT_MAX_CREDENTIAL_ID_LENGTH: u32 = 512;
 const DEFAULT_MAX_DISCOVERABLE_CREDENTIALS: u32 = 64;
 
 /// 16-byte Authenticator Attestation GUID (AAGUID).
@@ -136,9 +139,12 @@ impl UserPresencePolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum CtapCommand {
+    MakeCredential = 0x01,
+    GetAssertion = 0x02,
     GetInfo = 0x04,
     ClientPin = 0x06,
     Reset = 0x07,
+    GetNextAssertion = 0x08,
     Selection = 0x0B,
     AuthenticatorConfig = 0x0D,
 }
@@ -146,9 +152,12 @@ enum CtapCommand {
 impl CtapCommand {
     const fn from_u8(byte: u8) -> Option<Self> {
         match byte {
+            0x01 => Some(Self::MakeCredential),
+            0x02 => Some(Self::GetAssertion),
             0x04 => Some(Self::GetInfo),
             0x06 => Some(Self::ClientPin),
             0x07 => Some(Self::Reset),
+            0x08 => Some(Self::GetNextAssertion),
             0x0B => Some(Self::Selection),
             0x0D => Some(Self::AuthenticatorConfig),
             _ => None,
@@ -165,7 +174,8 @@ pub struct FidoApplet {
     wrapping_secret: Zeroizing<[u8; 32]>,
     pin: PinState,
     always_uv: bool,
-    discoverable_credential_count: u32,
+    credentials: CredentialStore,
+    pending_assertions: Option<PendingAssertions>,
 }
 
 impl Default for FidoApplet {
@@ -192,7 +202,8 @@ impl FidoApplet {
             wrapping_secret: generate_wrapping_secret(),
             pin: PinState::new(),
             always_uv: false,
-            discoverable_credential_count: 0,
+            credentials: CredentialStore::new(DEFAULT_MAX_DISCOVERABLE_CREDENTIALS),
+            pending_assertions: None,
         }
     }
 
@@ -254,8 +265,8 @@ impl FidoApplet {
     }
 
     /// Borrow the 32-byte credential wrapping secret.
+    #[cfg(test)]
     #[must_use]
-    #[allow(dead_code)] // Used by upcoming MakeCredential / GetAssertion modules.
     pub(crate) fn wrapping_secret(&self) -> &[u8; 32] {
         &self.wrapping_secret
     }
@@ -267,11 +278,41 @@ impl FidoApplet {
             return vec![CtapStatus::InvalidLength.as_u8()];
         };
 
-        let result = match CtapCommand::from_u8(cmd_byte) {
+        let cmd = CtapCommand::from_u8(cmd_byte);
+        if cmd != Some(CtapCommand::GetNextAssertion) {
+            self.pending_assertions = None;
+        }
+
+        let result = match cmd {
+            Some(CtapCommand::MakeCredential) => make_credential::handle_make_credential(
+                params,
+                self.aaguid,
+                &self.attestation,
+                self.up_policy,
+                &self.wrapping_secret,
+                &self.pin,
+                self.always_uv,
+                &mut self.credentials,
+            )
+            .map(Some),
+            Some(CtapCommand::GetAssertion) => get_assertion::handle_get_assertion(
+                params,
+                self.up_policy,
+                &self.wrapping_secret,
+                &self.pin,
+                self.always_uv,
+                &mut self.credentials,
+                &mut self.pending_assertions,
+            )
+            .map(Some),
             Some(CtapCommand::GetInfo) => self.handle_get_info(params).map(Some),
             Some(CtapCommand::ClientPin) => self.pin.handle_client_pin(params),
             Some(CtapCommand::Selection) => self.handle_selection(params).map(|()| None),
             Some(CtapCommand::Reset) => self.handle_reset(params).map(|()| None),
+            Some(CtapCommand::GetNextAssertion) => {
+                get_assertion::handle_get_next_assertion(params, &mut self.pending_assertions)
+                    .map(Some)
+            }
             Some(CtapCommand::AuthenticatorConfig) => {
                 auth_config::handle_authenticator_config(params, &mut self.pin, &mut self.always_uv)
                     .map(|()| None)
@@ -297,9 +338,6 @@ impl FidoApplet {
         }
 
         tracing::debug!("ctap2 authenticatorGetInfo");
-
-        let remaining =
-            DEFAULT_MAX_DISCOVERABLE_CREDENTIALS.saturating_sub(self.discoverable_credential_count);
 
         let response = GetInfoResponse {
             versions: vec!["FIDO_2_0", "FIDO_2_1_PRE", "FIDO_2_1"],
@@ -330,7 +368,7 @@ impl FidoApplet {
             force_pin_change: self.pin.force_pin_change(),
             min_pin_length: self.pin.min_pin_length(),
             firmware_version: self.firmware_version,
-            remaining_discoverable_credentials: remaining,
+            remaining_discoverable_credentials: self.credentials.remaining_discoverable(),
         };
 
         cbor::encode(&response)
@@ -351,7 +389,8 @@ impl FidoApplet {
         tracing::debug!("ctap2 authenticatorReset");
         self.up_policy.check()?;
 
-        self.discoverable_credential_count = 0;
+        self.credentials.clear();
+        self.pending_assertions = None;
         self.pin.reset();
         self.always_uv = false;
         self.wrapping_secret = generate_wrapping_secret();
@@ -493,7 +532,6 @@ mod tests {
         let original_secret = *applet.wrapping_secret();
         applet.always_uv = true;
         applet.pin.set_min_pin_length(8).unwrap();
-        applet.discoverable_credential_count = 3;
 
         // Denied when UP fails
         applet.set_up_policy(UserPresencePolicy::AlwaysDeny);
@@ -513,7 +551,10 @@ mod tests {
             crate::pin::DEFAULT_MIN_PIN_LENGTH
         );
         assert!(!applet.pin.force_pin_change());
-        assert_eq!(applet.discoverable_credential_count, 0);
+        assert_eq!(
+            applet.credentials.remaining_discoverable(),
+            DEFAULT_MAX_DISCOVERABLE_CREDENTIALS
+        );
         assert_ne!(*applet.wrapping_secret(), original_secret);
     }
 
@@ -786,5 +827,661 @@ mod tests {
             applet.handle_ctap2(&[0xFE]),
             vec![CtapStatus::InvalidCommand.as_u8()]
         );
+    }
+
+    struct ParsedMakeCred {
+        cred_id: Vec<u8>,
+        cose_key: crate::cose::CoseKey,
+        auth_data: Vec<u8>,
+        flags: u8,
+        att_sig: Vec<u8>,
+        att_cert_der: Vec<u8>,
+        extensions: Option<Value>,
+    }
+
+    fn map_entries(value: &Value) -> &[(Value, Value)] {
+        let Value::Map(entries) = value else {
+            panic!("expected CBOR map");
+        };
+        entries
+    }
+
+    fn parse_make_cred_response(resp: &[u8]) -> ParsedMakeCred {
+        assert_eq!(resp[0], CtapStatus::Ok.as_u8());
+        let decoded = cbor::decode_value(&resp[1..]).unwrap();
+        let entries = map_entries(&decoded);
+        assert_eq!(
+            cbor::map_get(entries, &Value::from(1))
+                .unwrap()
+                .as_text()
+                .unwrap(),
+            "packed"
+        );
+        let auth_data = cbor::map_get(entries, &Value::from(2))
+            .unwrap()
+            .as_bytes()
+            .unwrap()
+            .clone();
+        let att_stmt = map_entries(cbor::map_get(entries, &Value::from(3)).unwrap());
+        assert_eq!(
+            cbor::from_value::<i32>(cbor::map_get(att_stmt, &Value::from("alg")).unwrap()).unwrap(),
+            -7
+        );
+        let att_sig = cbor::map_get(att_stmt, &Value::from("sig"))
+            .unwrap()
+            .as_bytes()
+            .unwrap()
+            .clone();
+        let x5c: Vec<serde_bytes::ByteBuf> =
+            cbor::from_value(cbor::map_get(att_stmt, &Value::from("x5c")).unwrap()).unwrap();
+        let att_cert_der = x5c[0].to_vec();
+
+        let flags = auth_data[32];
+        assert_ne!(flags & 0x40, 0, "AT flag must be set");
+        let id_len = usize::from(u16::from_be_bytes([auth_data[53], auth_data[54]]));
+        let cred_id = auth_data[55..55 + id_len].to_vec();
+        let mut tail = &auth_data[55 + id_len..];
+        let cose_val: Value = ciborium::de::from_reader(&mut tail).unwrap();
+        let cose_key: crate::cose::CoseKey = cbor::from_value(&cose_val).unwrap();
+        let extensions = if tail.is_empty() {
+            None
+        } else {
+            assert_ne!(flags & 0x80, 0, "ED flag must be set when extensions present");
+            Some(cbor::decode_value(tail).unwrap())
+        };
+
+        ParsedMakeCred {
+            cred_id,
+            cose_key,
+            auth_data,
+            flags,
+            att_sig,
+            att_cert_der,
+            extensions,
+        }
+    }
+
+    fn verify_assertion_sig(
+        cose_key: &crate::cose::CoseKey,
+        auth_data: &[u8],
+        client_data_hash: &[u8],
+        sig: &[u8],
+    ) {
+        use ecdsa::signature::hazmat::PrehashVerifier as _;
+        use rsa::Pkcs1v15Sign;
+        use sftcrd_key::PublicKey;
+        use sha2::{Digest as _, Sha256, Sha384};
+
+        let msg = [auth_data, client_data_hash].concat();
+        match (cose_key.alg, &cose_key.public_key) {
+            (CoseAlg::Es256, PublicKey::Point(pt)) => {
+                let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(pt).unwrap();
+                let parsed = p256::ecdsa::Signature::from_der(sig).unwrap();
+                vk.verify_prehash(&Sha256::digest(&msg), &parsed).unwrap();
+            }
+            (CoseAlg::Es384, PublicKey::Point(pt)) => {
+                let vk = p384::ecdsa::VerifyingKey::from_sec1_bytes(pt).unwrap();
+                let parsed = p384::ecdsa::Signature::from_der(sig).unwrap();
+                vk.verify_prehash(&Sha384::digest(&msg), &parsed).unwrap();
+            }
+            (CoseAlg::EdDsa, PublicKey::Point(pt)) => {
+                let vk = ed25519_dalek::VerifyingKey::from_bytes(pt.as_slice().try_into().unwrap())
+                    .unwrap();
+                let parsed = ed25519_dalek::Signature::from_slice(sig).unwrap();
+                vk.verify_strict(&msg, &parsed).unwrap();
+            }
+            (CoseAlg::Rs256, PublicKey::Rsa { n, e }) => {
+                let pk = rsa::PublicKey::new(
+                    rsa::BoxedUint::from_be_slice_vartime(n),
+                    rsa::BoxedUint::from_be_slice_vartime(e),
+                )
+                .unwrap();
+                pk.verify(Pkcs1v15Sign::new::<Sha256>(), &Sha256::digest(&msg), sig)
+                    .unwrap();
+            }
+            other => panic!("unexpected COSE key: {other:?}"),
+        }
+    }
+
+    fn make_cred_request(
+        rp_id: &str,
+        user_id: &[u8],
+        alg: CoseAlg,
+        rk: bool,
+        extensions: Option<Value>,
+        exclude_ids: Option<&[&[u8]]>,
+        pin_token: Option<&[u8]>,
+    ) -> (Vec<u8>, Vec<(Value, Value)>) {
+        let cdh = vec![0xAAu8; 32];
+        let mut req = vec![
+            (Value::from(1), Value::Bytes(cdh.clone())),
+            (
+                Value::from(2),
+                Value::Map(vec![
+                    (Value::from("id"), Value::from(rp_id)),
+                    (Value::from("name"), Value::from("Test RP")),
+                ]),
+            ),
+            (
+                Value::from(3),
+                Value::Map(vec![
+                    (Value::from("id"), Value::Bytes(user_id.to_vec())),
+                    (Value::from("name"), Value::from("alice")),
+                    (Value::from("displayName"), Value::from("Alice")),
+                ]),
+            ),
+            (
+                Value::from(4),
+                Value::Array(vec![Value::Map(vec![
+                    (Value::from("alg"), Value::from(alg.as_i32())),
+                    (Value::from("type"), Value::from("public-key")),
+                ])]),
+            ),
+            (
+                Value::from(7),
+                Value::Map(vec![(Value::from("rk"), Value::from(rk))]),
+            ),
+        ];
+        if let Some(ids) = exclude_ids {
+            req.push((
+                Value::from(5),
+                Value::Array(
+                    ids.iter()
+                        .map(|id| {
+                            Value::Map(vec![
+                                (Value::from("id"), Value::Bytes(id.to_vec())),
+                                (Value::from("type"), Value::from("public-key")),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ));
+        }
+        if let Some(ext) = extensions {
+            req.push((Value::from(6), ext));
+        }
+        if let Some(token) = pin_token {
+            req.push((
+                Value::from(8),
+                Value::Bytes(PinProtocol::V2.authenticate_token(token, &cdh)),
+            ));
+            req.push((Value::from(9), Value::from(2)));
+        }
+        (cdh, req)
+    }
+
+    fn get_assertion_request(
+        rp_id: &str,
+        allow_ids: Option<&[&[u8]]>,
+        extensions: Option<Value>,
+        up: Option<bool>,
+        pin_token: Option<&[u8]>,
+    ) -> (Vec<u8>, Vec<(Value, Value)>) {
+        let cdh = vec![0xBBu8; 32];
+        let mut req = vec![
+            (Value::from(1), Value::from(rp_id)),
+            (Value::from(2), Value::Bytes(cdh.clone())),
+        ];
+        if let Some(ids) = allow_ids {
+            req.push((
+                Value::from(3),
+                Value::Array(
+                    ids.iter()
+                        .map(|id| {
+                            Value::Map(vec![
+                                (Value::from("id"), Value::Bytes(id.to_vec())),
+                                (Value::from("type"), Value::from("public-key")),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ));
+        }
+        if let Some(ext) = extensions {
+            req.push((Value::from(4), ext));
+        }
+        if let Some(up_flag) = up {
+            req.push((
+                Value::from(5),
+                Value::Map(vec![(Value::from("up"), Value::from(up_flag))]),
+            ));
+        }
+        if let Some(token) = pin_token {
+            req.push((
+                Value::from(6),
+                Value::Bytes(PinProtocol::V2.authenticate_token(token, &cdh)),
+            ));
+            req.push((Value::from(7), Value::from(2)));
+        }
+        (cdh, req)
+    }
+
+    #[test]
+    fn make_credential_and_get_assertion_all_algorithms() {
+        use ecdsa::signature::hazmat::PrehashVerifier as _;
+        use sha2::{Digest as _, Sha256};
+        use x509_cert::der::Decode as _;
+
+        let mut applet = FidoApplet::new();
+        for (idx, alg) in CoseAlg::SUPPORTED_CREDENTIAL_ALGS.into_iter().enumerate() {
+            for rk in [false, true] {
+                let rp_id = format!("rp-{idx}-{rk}.example");
+                let (mc_cdh, mc_req) =
+                    make_cred_request(&rp_id, b"user-1", alg, rk, None, None, None);
+                let mc_resp = send_ctap(&mut applet, 0x01, mc_req);
+                let parsed = parse_make_cred_response(&mc_resp);
+                assert_eq!(parsed.cose_key.alg, alg);
+                assert_eq!(parsed.flags & 0x01, 0x01);
+
+                // Verify packed attestation signature against embedded X.509 cert SPKI
+                let cert = x509_cert::Certificate::from_der(&parsed.att_cert_der).unwrap();
+                let att_vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(
+                    cert.tbs_certificate()
+                        .subject_public_key_info()
+                        .subject_public_key
+                        .raw_bytes(),
+                )
+                .unwrap();
+                let att_msg = [parsed.auth_data.as_slice(), mc_cdh.as_slice()].concat();
+                att_vk
+                    .verify_prehash(
+                        &Sha256::digest(&att_msg),
+                        &p256::ecdsa::Signature::from_der(&parsed.att_sig).unwrap(),
+                    )
+                    .unwrap();
+
+                // Assert: wrapped uses allowList, resident uses discoverable lookup
+                let allow_slice = [parsed.cred_id.as_slice()];
+                let (ga_cdh, ga_req) = get_assertion_request(
+                    &rp_id,
+                    if rk { None } else { Some(&allow_slice) },
+                    None,
+                    None,
+                    None,
+                );
+                let ga_resp = send_ctap(&mut applet, 0x02, ga_req);
+                assert_eq!(ga_resp[0], CtapStatus::Ok.as_u8());
+                let ga_val = cbor::decode_value(&ga_resp[1..]).unwrap();
+                let ga_map = map_entries(&ga_val);
+                let auth_data = cbor::map_get(ga_map, &Value::from(2))
+                    .unwrap()
+                    .as_bytes()
+                    .unwrap();
+                let sig = cbor::map_get(ga_map, &Value::from(3))
+                    .unwrap()
+                    .as_bytes()
+                    .unwrap();
+                assert_eq!(&auth_data[..32], Sha256::digest(rp_id.as_bytes()).as_slice());
+                assert!(u32::from_be_bytes(auth_data[33..37].try_into().unwrap()) >= 1);
+                verify_assertion_sig(&parsed.cose_key, auth_data, &ga_cdh, sig);
+            }
+        }
+
+        // Reset invalidates wrapped keys (rotates wrapping secret) and clears discoverable store
+        let (_, mc_req) =
+            make_cred_request("reset.example", b"u", CoseAlg::Es256, false, None, None, None);
+        let wrapped = parse_make_cred_response(&send_ctap(&mut applet, 0x01, mc_req));
+        assert_eq!(applet.handle_ctap2(&[0x07]), vec![CtapStatus::Ok.as_u8()]);
+        let allow = [wrapped.cred_id.as_slice()];
+        let (_, ga_req) = get_assertion_request("reset.example", Some(&allow), None, None, None);
+        assert_eq!(
+            send_ctap(&mut applet, 0x02, ga_req),
+            vec![CtapStatus::NoCredentials.as_u8()]
+        );
+    }
+
+    #[test]
+    fn exclude_list_and_discoverable_overwrite_and_capacity() {
+        let mut applet = FidoApplet::new();
+
+        // Create one wrapped and one discoverable credential
+        let (_, req_w) =
+            make_cred_request("ex.example", b"u1", CoseAlg::EdDsa, false, None, None, None);
+        let wrapped = parse_make_cred_response(&send_ctap(&mut applet, 0x01, req_w));
+        let (_, req_r) =
+            make_cred_request("ex.example", b"u2", CoseAlg::Es256, true, None, None, None);
+        let resident = parse_make_cred_response(&send_ctap(&mut applet, 0x01, req_r));
+
+        // excludeList rejects both wrapped and discoverable IDs for same RP
+        let excl_w = [wrapped.cred_id.as_slice()];
+        let (_, req) = make_cred_request(
+            "ex.example",
+            b"u3",
+            CoseAlg::Es256,
+            false,
+            None,
+            Some(&excl_w),
+            None,
+        );
+        assert_eq!(
+            send_ctap(&mut applet, 0x01, req),
+            vec![CtapStatus::CredentialExcluded.as_u8()]
+        );
+        let excl_r = [resident.cred_id.as_slice()];
+        let (_, req) = make_cred_request(
+            "ex.example",
+            b"u3",
+            CoseAlg::Es256,
+            false,
+            None,
+            Some(&excl_r),
+            None,
+        );
+        assert_eq!(
+            send_ctap(&mut applet, 0x01, req),
+            vec![CtapStatus::CredentialExcluded.as_u8()]
+        );
+
+        // Overwriting same (rp_id, user_id) keeps remaining count unchanged
+        let before = applet.credentials.remaining_discoverable();
+        let (_, req_dup) =
+            make_cred_request("ex.example", b"u2", CoseAlg::EdDsa, true, None, None, None);
+        assert_eq!(send_ctap(&mut applet, 0x01, req_dup)[0], CtapStatus::Ok.as_u8());
+        assert_eq!(applet.credentials.remaining_discoverable(), before);
+
+        // Fill remaining capacity and verify KeyStoreFull
+        for i in 0..before {
+            let uid = format!("fill-{i}");
+            let (_, req) = make_cred_request(
+                "fill.example",
+                uid.as_bytes(),
+                CoseAlg::EdDsa,
+                true,
+                None,
+                None,
+                None,
+            );
+            assert_eq!(send_ctap(&mut applet, 0x01, req)[0], CtapStatus::Ok.as_u8());
+        }
+        let (_, overflow) =
+            make_cred_request("fill.example", b"overflow", CoseAlg::EdDsa, true, None, None, None);
+        assert_eq!(
+            send_ctap(&mut applet, 0x01, overflow),
+            vec![CtapStatus::KeyStoreFull.as_u8()]
+        );
+    }
+
+    #[test]
+    fn multi_credential_get_next_assertion_and_queue_clearing() {
+        let mut applet = FidoApplet::new();
+        let mut cred_ids = Vec::new();
+        for uid in [b"u1".as_slice(), b"u2".as_slice(), b"u3".as_slice()] {
+            let (_, req) =
+                make_cred_request("multi.example", uid, CoseAlg::EdDsa, true, None, None, None);
+            cred_ids.push(parse_make_cred_response(&send_ctap(&mut applet, 0x01, req)).cred_id);
+        }
+
+        // First assertion reports numberOfCredentials = 3 and returns most-recently-created first
+        let (_, ga_req) = get_assertion_request("multi.example", None, None, None, None);
+        let r1 = send_ctap(&mut applet, 0x02, ga_req);
+        assert_eq!(r1[0], CtapStatus::Ok.as_u8());
+        let v1 = cbor::decode_value(&r1[1..]).unwrap();
+        let m1 = map_entries(&v1);
+        assert_eq!(
+            cbor::from_value::<i32>(cbor::map_get(m1, &Value::from(5)).unwrap()).unwrap(),
+            3
+        );
+        let cred1 = map_entries(cbor::map_get(m1, &Value::from(1)).unwrap());
+        let id1 = cbor::map_get(cred1, &Value::from("id"))
+            .unwrap()
+            .as_bytes()
+            .unwrap();
+        assert_eq!(id1, cred_ids[2].as_slice());
+
+        // GetNextAssertion returns remaining 2 in reverse creation order, then NotAllowed
+        for expected_id in [&cred_ids[1], &cred_ids[0]] {
+            let rn = applet.handle_ctap2(&[0x08]);
+            assert_eq!(rn[0], CtapStatus::Ok.as_u8());
+            let vn = cbor::decode_value(&rn[1..]).unwrap();
+            let mn = map_entries(&vn);
+            assert!(cbor::map_get(mn, &Value::from(5)).is_none());
+            let cred_n = map_entries(cbor::map_get(mn, &Value::from(1)).unwrap());
+            let id = cbor::map_get(cred_n, &Value::from("id"))
+                .unwrap()
+                .as_bytes()
+                .unwrap();
+            assert_eq!(id, expected_id.as_slice());
+        }
+        assert_eq!(
+            applet.handle_ctap2(&[0x08]),
+            vec![CtapStatus::NotAllowed.as_u8()]
+        );
+
+        // Intervening command (GetInfo) clears pending assertions
+        let (_, ga_req) = get_assertion_request("multi.example", None, None, None, None);
+        assert_eq!(send_ctap(&mut applet, 0x02, ga_req)[0], CtapStatus::Ok.as_u8());
+        assert_eq!(applet.handle_ctap2(&[0x04])[0], CtapStatus::Ok.as_u8());
+        assert_eq!(
+            applet.handle_ctap2(&[0x08]),
+            vec![CtapStatus::NotAllowed.as_u8()]
+        );
+    }
+
+    #[test]
+    fn cred_protect_levels_and_openssh_ed25519_sk_flow() {
+        use crate::pin::PinPermissions;
+
+        let mut applet = FidoApplet::new();
+        set_pin_v2(&mut applet, "1234");
+        let mc_token = acquire_token_v2(&mut applet, "1234", PinPermissions::MC.bits());
+
+        // Create discoverable credentials at credProtect levels 1, 2, 3
+        let mut rk_ids = Vec::new();
+        for (level, uid) in [(1u8, b"lvl1".as_slice()), (2, b"lvl2"), (3, b"lvl3")] {
+            let ext = Value::Map(vec![(Value::from("credProtect"), Value::from(level))]);
+            let (_, req) = make_cred_request(
+                "ssh.example",
+                uid,
+                CoseAlg::EdDsa,
+                true,
+                Some(ext),
+                None,
+                Some(&mc_token),
+            );
+            let parsed = parse_make_cred_response(&send_ctap(&mut applet, 0x01, req));
+            let ext_map = map_entries(parsed.extensions.as_ref().unwrap());
+            assert_eq!(
+                cbor::from_value::<u8>(cbor::map_get(ext_map, &Value::from("credProtect")).unwrap())
+                    .unwrap(),
+                level
+            );
+            rk_ids.push(parsed.cred_id);
+        }
+
+        // Also create a wrapped non-resident EdDSA key (default credProtect=2 because UV performed)
+        let (_, req_ssh) = make_cred_request(
+            "ssh.example",
+            b"ssh",
+            CoseAlg::EdDsa,
+            false,
+            None,
+            None,
+            Some(&mc_token),
+        );
+        let wrapped_lvl2 = parse_make_cred_response(&send_ctap(&mut applet, 0x01, req_ssh));
+
+        // 1. Discoverable lookup WITHOUT UV: only level 1 is returned (level 2 & 3 hidden)
+        let (_, ga_no_uv) = get_assertion_request("ssh.example", None, None, None, None);
+        let resp = send_ctap(&mut applet, 0x02, ga_no_uv);
+        assert_eq!(resp[0], CtapStatus::Ok.as_u8());
+        let val = cbor::decode_value(&resp[1..]).unwrap();
+        let map = map_entries(&val);
+        assert!(cbor::map_get(map, &Value::from(5)).is_none());
+        let cred_map = map_entries(cbor::map_get(map, &Value::from(1)).unwrap());
+        let returned_id = cbor::map_get(cred_map, &Value::from("id")).unwrap().as_bytes().unwrap();
+        assert_eq!(returned_id, rk_ids[0].as_slice());
+
+        // 2. OpenSSH ed25519-sk flow: level 2 WITH allowList + UP only (NO UV) MUST succeed
+        for id in [&rk_ids[1], &wrapped_lvl2.cred_id] {
+            let allow = [id.as_slice()];
+            let (_, ga_req) = get_assertion_request("ssh.example", Some(&allow), None, None, None);
+            assert_eq!(send_ctap(&mut applet, 0x02, ga_req)[0], CtapStatus::Ok.as_u8());
+        }
+
+        // 3. Level 3 WITH allowList but WITHOUT UV MUST fail (NoCredentials)
+        let allow_lvl3 = [rk_ids[2].as_slice()];
+        let (_, ga_lvl3_no_uv) =
+            get_assertion_request("ssh.example", Some(&allow_lvl3), None, None, None);
+        assert_eq!(
+            send_ctap(&mut applet, 0x02, ga_lvl3_no_uv),
+            vec![CtapStatus::NoCredentials.as_u8()]
+        );
+
+        // 4. WITH UV: level 3 succeeds and discoverable lookup returns all 3
+        let ga_token = acquire_token_v2(&mut applet, "1234", PinPermissions::GA.bits());
+        let (_, ga_lvl3_uv) = get_assertion_request(
+            "ssh.example",
+            Some(&allow_lvl3),
+            None,
+            None,
+            Some(&ga_token),
+        );
+        assert_eq!(
+            send_ctap(&mut applet, 0x02, ga_lvl3_uv)[0],
+            CtapStatus::Ok.as_u8()
+        );
+        let (_, ga_all_uv) =
+            get_assertion_request("ssh.example", None, None, None, Some(&ga_token));
+        let resp_all = send_ctap(&mut applet, 0x02, ga_all_uv);
+        let val_all = cbor::decode_value(&resp_all[1..]).unwrap();
+        assert_eq!(
+            cbor::from_value::<i32>(cbor::map_get(map_entries(&val_all), &Value::from(5)).unwrap())
+                .unwrap(),
+            3
+        );
+
+        // 5. Silent probe (up=false) sets UP=0; empty pinUvAuthParam returns PinAuthInvalid
+        let allow_lvl1 = [rk_ids[0].as_slice()];
+        let (_, silent_req) =
+            get_assertion_request("ssh.example", Some(&allow_lvl1), None, Some(false), None);
+        let silent_resp = send_ctap(&mut applet, 0x02, silent_req);
+        assert_eq!(silent_resp[0], CtapStatus::Ok.as_u8());
+        let silent_val = cbor::decode_value(&silent_resp[1..]).unwrap();
+        let silent_auth = cbor::map_get(map_entries(&silent_val), &Value::from(2))
+            .unwrap()
+            .as_bytes()
+            .unwrap();
+        assert_eq!(silent_auth[32] & 0x01, 0);
+
+        let probe_resp = send_ctap(
+            &mut applet,
+            0x02,
+            vec![
+                (Value::from(1), Value::from("ssh.example")),
+                (Value::from(2), Value::Bytes(vec![0xCC; 32])),
+                (Value::from(6), Value::Bytes(Vec::new())),
+            ],
+        );
+        assert_eq!(probe_resp, vec![CtapStatus::PinAuthInvalid.as_u8()]);
+    }
+
+    #[test]
+    fn hmac_secret_salt1_salt2_and_min_pin_length() {
+        use crate::pin::PinPermissions;
+        use aes::Aes256;
+        use cipher::block_padding::NoPadding;
+        use cipher::{BlockModeDecrypt as _, KeyIvInit as _};
+
+        let mut applet = FidoApplet::new();
+        set_pin_v2(&mut applet, "123456");
+        let acfg_token = acquire_token_v2(&mut applet, "123456", PinPermissions::ACFG.bits());
+        let sub = Value::Map(vec![
+            (Value::from(1), Value::from(6)),
+            (
+                Value::from(2),
+                Value::Array(vec![Value::from("corp.example")]),
+            ),
+        ]);
+        assert_eq!(
+            send_config(&mut applet, 0x03, Some(sub), &acfg_token),
+            vec![CtapStatus::Ok.as_u8()]
+        );
+
+        let mc_token = acquire_token_v2(&mut applet, "123456", PinPermissions::MC.bits());
+        let ext = Value::Map(vec![
+            (Value::from("hmac-secret"), Value::from(true)),
+            (Value::from("minPinLength"), Value::from(true)),
+        ]);
+
+        // Authorized RP receives both hmac-secret and minPinLength in authData extensions
+        let (_, req_corp) = make_cred_request(
+            "corp.example",
+            b"u1",
+            CoseAlg::Es256,
+            false,
+            Some(ext.clone()),
+            None,
+            Some(&mc_token),
+        );
+        let cred = parse_make_cred_response(&send_ctap(&mut applet, 0x01, req_corp));
+        let ext_map = map_entries(cred.extensions.as_ref().unwrap());
+        assert!(cbor::map_get(ext_map, &Value::from("hmac-secret")).unwrap().as_bool().unwrap());
+        assert_eq!(
+            cbor::from_value::<u8>(cbor::map_get(ext_map, &Value::from("minPinLength")).unwrap())
+                .unwrap(),
+            6
+        );
+
+        // Unauthorized RP does NOT receive minPinLength
+        let (_, req_other) = make_cred_request(
+            "other.example",
+            b"u1",
+            CoseAlg::Es256,
+            false,
+            Some(ext),
+            None,
+            Some(&mc_token),
+        );
+        let other = parse_make_cred_response(&send_ctap(&mut applet, 0x01, req_other));
+        let other_ext = map_entries(other.extensions.as_ref().unwrap());
+        assert!(cbor::map_get(other_ext, &Value::from("minPinLength")).is_none());
+
+        // Evaluate hmac-secret with salt1 (32 bytes) and salt1 || salt2 (64 bytes)
+        let salt1 = [0x11u8; 32];
+        let salt2 = [0x22u8; 32];
+        let eval_hmac = |applet: &mut FidoApplet, salts: &[u8]| -> Vec<u8> {
+            let (plat_cose, hmac_key, aes_key) = key_agreement_v2(applet);
+            let salt_enc = v2_encrypt(&aes_key, salts);
+            let salt_auth = v2_mac(&hmac_key, &salt_enc);
+            let hs_ext = Value::Map(vec![(
+                Value::from("hmac-secret"),
+                Value::Map(vec![
+                    (Value::from(1), plat_cose),
+                    (Value::from(2), Value::Bytes(salt_enc)),
+                    (Value::from(3), Value::Bytes(salt_auth)),
+                    (Value::from(4), Value::from(2)),
+                ]),
+            )]);
+            let allow = [cred.cred_id.as_slice()];
+            let (_, ga_req) =
+                get_assertion_request("corp.example", Some(&allow), Some(hs_ext), None, None);
+            let resp = send_ctap(applet, 0x02, ga_req);
+            assert_eq!(resp[0], CtapStatus::Ok.as_u8());
+            let val = cbor::decode_value(&resp[1..]).unwrap();
+            let auth_data = cbor::map_get(map_entries(&val), &Value::from(2))
+                .unwrap()
+                .as_bytes()
+                .unwrap();
+            assert_ne!(auth_data[32] & 0x80, 0);
+            let ext_out = cbor::decode_value(&auth_data[37..]).unwrap();
+            let enc_out = cbor::map_get(map_entries(&ext_out), &Value::from("hmac-secret"))
+                .unwrap()
+                .as_bytes()
+                .unwrap();
+            let (iv, ct) = enc_out.split_at(16);
+            let iv: &[u8; 16] = iv.try_into().unwrap();
+            cbc::Decryptor::<Aes256>::new((&aes_key).into(), iv.into())
+                .decrypt_padded_vec::<NoPadding>(ct)
+                .unwrap()
+        };
+
+        let out_single = eval_hmac(&mut applet, &salt1);
+        assert_eq!(out_single.len(), 32);
+
+        let both_salts = [salt1.as_slice(), salt2.as_slice()].concat();
+        let out_double = eval_hmac(&mut applet, &both_salts);
+        assert_eq!(out_double.len(), 64);
+        assert_eq!(&out_double[..32], out_single.as_slice());
+        assert_ne!(&out_double[32..], &out_double[..32]);
     }
 }
