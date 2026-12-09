@@ -9,9 +9,11 @@
 #![forbid(unsafe_code)]
 
 mod attest;
+mod auth_config;
 mod cbor;
 mod cose;
 mod fido;
+mod pin;
 mod status;
 
 pub use attest::{Attestation, AttestationError};
