@@ -1,7 +1,7 @@
 //! Core CTAP2 authenticator state machine and command dispatcher.
 
 use rand::Rng as _;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_indexed::SerializeIndexed;
 use zeroize::Zeroizing;
 
@@ -9,17 +9,22 @@ use crate::attest::Attestation;
 use crate::auth_config;
 use crate::cbor;
 use crate::cose::CoseAlg;
+use crate::cred_mgmt::{self, CredMgmtEnumeration};
 use crate::credential::CredentialStore;
 use crate::get_assertion::{self, PendingAssertions};
 use crate::make_credential;
 use crate::pin::{PinProtocol, PinState};
 use crate::status::{CtapResult, CtapStatus};
 
-const DEFAULT_FIRMWARE_VERSION: u32 = 0x0001_0000;
+/// Default firmware version advertised in `authenticatorGetInfo` (`YubiKey` 5.7).
+pub(crate) const DEFAULT_FIRMWARE_VERSION: u32 = 0x0005_0700;
 const DEFAULT_MAX_MSG_SIZE: u32 = 2048;
 const DEFAULT_MAX_CREDENTIAL_COUNT_IN_LIST: u32 = 16;
 const DEFAULT_MAX_CREDENTIAL_ID_LENGTH: u32 = 512;
-const DEFAULT_MAX_DISCOVERABLE_CREDENTIALS: u32 = 64;
+pub(crate) const DEFAULT_MAX_DISCOVERABLE_CREDENTIALS: u32 = 25;
+
+const VENDOR_CMD_FIRST: u8 = 0x40;
+const VENDOR_CMD_LAST: u8 = 0xBF;
 
 /// 16-byte Authenticator Attestation GUID (AAGUID).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,6 +72,8 @@ struct GetInfoOptions {
     always_uv: bool,
     #[serde(rename = "credMgmt")]
     cred_mgmt: bool,
+    #[serde(rename = "credentialMgmtPreview")]
+    credential_mgmt_preview: bool,
     #[serde(rename = "authnrCfg")]
     authnr_cfg: bool,
     #[serde(rename = "clientPin")]
@@ -115,14 +122,17 @@ struct GetInfoResponse<'a> {
 }
 
 /// Policy controlling how the authenticator responds to user-presence checks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 pub enum UserPresencePolicy {
     /// Automatically approve user-presence checks.
     #[default]
+    #[serde(rename = "accept", alias = "always_accept")]
     AlwaysAccept,
     /// Reject user-presence checks with [`CtapStatus::OperationDenied`].
+    #[serde(rename = "deny", alias = "always_deny")]
     AlwaysDeny,
     /// Fail user-presence checks with [`CtapStatus::UserActionTimeout`].
+    #[serde(rename = "timeout")]
     Timeout,
 }
 
@@ -136,6 +146,23 @@ impl UserPresencePolicy {
     }
 }
 
+/// Hook for handling CTAP2 vendor-specific commands (`0x40..=0xBF`).
+///
+/// Command `0x41` (CTAP 2.1\_PRE `credentialMgmtPreview`) is handled natively
+/// by [`FidoApplet`] before consulting a registered [`VendorHandler`].
+pub trait VendorHandler: Send {
+    /// Handle a vendor command byte in `0x40..=0xBF` with its raw parameter bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CtapStatus`] error code to send back as the single-byte CTAP2 response.
+    fn handle_vendor_command(
+        &mut self,
+        cmd: u8,
+        params: &[u8],
+    ) -> Result<Option<Vec<u8>>, CtapStatus>;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum CtapCommand {
@@ -145,8 +172,10 @@ enum CtapCommand {
     ClientPin = 0x06,
     Reset = 0x07,
     GetNextAssertion = 0x08,
+    CredentialManagement = 0x0A,
     Selection = 0x0B,
     AuthenticatorConfig = 0x0D,
+    CredentialManagementPreview = 0x41,
 }
 
 impl CtapCommand {
@@ -158,10 +187,19 @@ impl CtapCommand {
             0x06 => Some(Self::ClientPin),
             0x07 => Some(Self::Reset),
             0x08 => Some(Self::GetNextAssertion),
+            0x0A => Some(Self::CredentialManagement),
             0x0B => Some(Self::Selection),
             0x0D => Some(Self::AuthenticatorConfig),
+            0x41 => Some(Self::CredentialManagementPreview),
             _ => None,
         }
+    }
+
+    const fn is_cred_mgmt(self) -> bool {
+        matches!(
+            self,
+            Self::CredentialManagement | Self::CredentialManagementPreview
+        )
     }
 }
 
@@ -176,6 +214,8 @@ pub struct FidoApplet {
     always_uv: bool,
     credentials: CredentialStore,
     pending_assertions: Option<PendingAssertions>,
+    cred_mgmt_state: Option<CredMgmtEnumeration>,
+    vendor_handler: Option<Box<dyn VendorHandler>>,
 }
 
 impl Default for FidoApplet {
@@ -204,6 +244,8 @@ impl FidoApplet {
             always_uv: false,
             credentials: CredentialStore::new(DEFAULT_MAX_DISCOVERABLE_CREDENTIALS),
             pending_assertions: None,
+            cred_mgmt_state: None,
+            vendor_handler: None,
         }
     }
 
@@ -233,6 +275,29 @@ impl FidoApplet {
     pub const fn with_up_policy(mut self, up_policy: UserPresencePolicy) -> Self {
         self.up_policy = up_policy;
         self
+    }
+
+    /// Register a [`VendorHandler`] for CTAP2 vendor commands (`0x40..=0xBF`, excluding `0x41`).
+    #[must_use]
+    pub fn with_vendor_handler(mut self, handler: impl VendorHandler + 'static) -> Self {
+        self.vendor_handler = Some(Box::new(handler));
+        self
+    }
+
+    pub(crate) const fn set_always_uv(&mut self, always_uv: bool) {
+        self.always_uv = always_uv;
+    }
+
+    pub(crate) fn set_credential_store(&mut self, store: CredentialStore) {
+        self.credentials = store;
+    }
+
+    pub(crate) const fn credential_store_mut(&mut self) -> &mut CredentialStore {
+        &mut self.credentials
+    }
+
+    pub(crate) const fn pin_state_mut(&mut self) -> &mut PinState {
+        &mut self.pin
     }
 
     /// Return the authenticator's [`Aaguid`].
@@ -282,6 +347,9 @@ impl FidoApplet {
         if cmd != Some(CtapCommand::GetNextAssertion) {
             self.pending_assertions = None;
         }
+        if !cmd.is_some_and(CtapCommand::is_cred_mgmt) {
+            self.cred_mgmt_state = None;
+        }
 
         let result = match cmd {
             Some(CtapCommand::MakeCredential) => make_credential::handle_make_credential(
@@ -313,9 +381,23 @@ impl FidoApplet {
                 get_assertion::handle_get_next_assertion(params, &mut self.pending_assertions)
                     .map(Some)
             }
+            Some(CtapCommand::CredentialManagement | CtapCommand::CredentialManagementPreview) => {
+                cred_mgmt::handle_credential_management(
+                    params,
+                    &self.pin,
+                    &mut self.credentials,
+                    &mut self.cred_mgmt_state,
+                )
+            }
             Some(CtapCommand::AuthenticatorConfig) => {
                 auth_config::handle_authenticator_config(params, &mut self.pin, &mut self.always_uv)
                     .map(|()| None)
+            }
+            None if (VENDOR_CMD_FIRST..=VENDOR_CMD_LAST).contains(&cmd_byte) => {
+                match &mut self.vendor_handler {
+                    Some(handler) => handler.handle_vendor_command(cmd_byte, params),
+                    None => Err(CtapStatus::InvalidCommand),
+                }
             }
             None => Err(CtapStatus::InvalidCommand),
         };
@@ -349,6 +431,7 @@ impl FidoApplet {
                 plat: false,
                 always_uv: self.always_uv,
                 cred_mgmt: true,
+                credential_mgmt_preview: true,
                 authnr_cfg: true,
                 client_pin: self.pin.is_pin_set(),
                 pin_uv_auth_token: true,
@@ -391,6 +474,7 @@ impl FidoApplet {
 
         self.credentials.clear();
         self.pending_assertions = None;
+        self.cred_mgmt_state = None;
         self.pin.reset();
         self.always_uv = false;
         self.wrapping_secret = generate_wrapping_secret();
@@ -1483,5 +1567,245 @@ mod tests {
         assert_eq!(out_double.len(), 64);
         assert_eq!(&out_double[..32], out_single.as_slice());
         assert_ne!(&out_double[32..], &out_double[..32]);
+    }
+
+    fn send_cred_mgmt(
+        applet: &mut FidoApplet,
+        cmd: u8,
+        subcmd: u8,
+        subcmd_params: Option<&Value>,
+        token: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let mut entries = vec![(Value::from(1), Value::from(subcmd))];
+        if let Some(sub) = subcmd_params {
+            entries.push((Value::from(2), sub.clone()));
+        }
+        if let Some(tok) = token {
+            let mut auth_msg = vec![subcmd];
+            if let Some(sub) = subcmd_params {
+                auth_msg.extend_from_slice(&cbor::encode_canonical(sub).unwrap());
+            }
+            entries.push((Value::from(3), Value::from(2)));
+            entries.push((Value::from(4), Value::Bytes(v2_mac(tok, &auth_msg))));
+        }
+        send_ctap(applet, cmd, entries)
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn credential_management_subcommands_via_0x0a_and_0x41() {
+        use crate::credential::RpIdHash;
+        use crate::pin::PinPermissions;
+
+        for cmd in [0x0A_u8, 0x41_u8] {
+            let mut applet = FidoApplet::new();
+
+            // Requires PIN to be set
+            assert_eq!(
+                send_cred_mgmt(&mut applet, cmd, 0x01, None, None),
+                vec![CtapStatus::PinNotSet.as_u8()]
+            );
+
+            set_pin_v2(&mut applet, "123456");
+
+            // Missing auth param -> PinRequired; wrong permission (MC) -> UnauthorizedPermission
+            assert_eq!(
+                send_cred_mgmt(&mut applet, cmd, 0x01, None, None),
+                vec![CtapStatus::PinRequired.as_u8()]
+            );
+            let mc_token = acquire_token_v2(&mut applet, "123456", PinPermissions::MC.bits());
+            assert_eq!(
+                send_cred_mgmt(&mut applet, cmd, 0x01, None, Some(&mc_token)),
+                vec![CtapStatus::UnauthorizedPermission.as_u8()]
+            );
+
+            // Provision 3 discoverable credentials across 2 RPs
+            let mut ids = Vec::new();
+            for (rp, uid) in [
+                ("alpha.example", b"u1".as_slice()),
+                ("alpha.example", b"u2".as_slice()),
+                ("beta.example", b"u3".as_slice()),
+            ] {
+                let (_, req) = make_cred_request(
+                    rp,
+                    uid,
+                    CoseAlg::EdDsa,
+                    true,
+                    None,
+                    None,
+                    Some(&mc_token),
+                );
+                ids.push(parse_make_cred_response(&send_ctap(&mut applet, 0x01, req)).cred_id);
+            }
+
+            let cm_token = acquire_token_v2(&mut applet, "123456", PinPermissions::CM.bits());
+
+            // 0x01 getCredsMetadata
+            let meta_resp = send_cred_mgmt(&mut applet, cmd, 0x01, None, Some(&cm_token));
+            assert_eq!(meta_resp[0], CtapStatus::Ok.as_u8());
+            let meta_val = cbor::decode_value(&meta_resp[1..]).unwrap();
+            let meta = map_entries(&meta_val);
+            assert_eq!(
+                cbor::from_value::<i32>(cbor::map_get(meta, &Value::from(1)).unwrap()).unwrap(),
+                3
+            );
+            assert_eq!(
+                cbor::from_value::<i32>(cbor::map_get(meta, &Value::from(2)).unwrap()).unwrap(),
+                i32::try_from(DEFAULT_MAX_DISCOVERABLE_CREDENTIALS - 3).unwrap()
+            );
+
+            // 0x02 enumerateRPsBegin & 0x03 enumerateRPsGetNextRP
+            let rp1_resp = send_cred_mgmt(&mut applet, cmd, 0x02, None, Some(&cm_token));
+            assert_eq!(rp1_resp[0], CtapStatus::Ok.as_u8());
+            let rp1_val = cbor::decode_value(&rp1_resp[1..]).unwrap();
+            let rp1 = map_entries(&rp1_val);
+            assert_eq!(
+                cbor::from_value::<i32>(cbor::map_get(rp1, &Value::from(5)).unwrap()).unwrap(),
+                2
+            );
+
+            let rp2_resp = send_cred_mgmt(&mut applet, cmd, 0x03, None, None);
+            assert_eq!(rp2_resp[0], CtapStatus::Ok.as_u8());
+            let rp2_val = cbor::decode_value(&rp2_resp[1..]).unwrap();
+            assert!(cbor::map_get(map_entries(&rp2_val), &Value::from(5)).is_none());
+
+            // Exhausted RP enumeration returns NotAllowed
+            assert_eq!(
+                send_cred_mgmt(&mut applet, cmd, 0x03, None, None),
+                vec![CtapStatus::NotAllowed.as_u8()]
+            );
+
+            // 0x04 enumerateCredentialsBegin & 0x05 enumerateCredentialsGetNextCredential
+            let alpha_hash = RpIdHash::from_rp_id("alpha.example");
+            let enum_params = Value::Map(vec![(
+                Value::from(1),
+                Value::Bytes(alpha_hash.as_bytes().to_vec()),
+            )]);
+            let c1_resp =
+                send_cred_mgmt(&mut applet, cmd, 0x04, Some(&enum_params), Some(&cm_token));
+            assert_eq!(c1_resp[0], CtapStatus::Ok.as_u8());
+            let c1_val = cbor::decode_value(&c1_resp[1..]).unwrap();
+            let c1 = map_entries(&c1_val);
+            assert_eq!(
+                cbor::from_value::<i32>(cbor::map_get(c1, &Value::from(9)).unwrap()).unwrap(),
+                2
+            );
+            assert!(cbor::map_get(c1, &Value::from(8)).is_some()); // COSE_Key publicKey
+            assert_eq!(
+                cbor::from_value::<u8>(cbor::map_get(c1, &Value::from(10)).unwrap()).unwrap(),
+                2
+            ); // credProtect
+
+            let c2_resp = send_cred_mgmt(&mut applet, cmd, 0x05, None, None);
+            assert_eq!(c2_resp[0], CtapStatus::Ok.as_u8());
+            assert_eq!(
+                send_cred_mgmt(&mut applet, cmd, 0x05, None, None),
+                vec![CtapStatus::NotAllowed.as_u8()]
+            );
+
+            // 0x07 updateUserInformation
+            let update_params = Value::Map(vec![
+                (
+                    Value::from(2),
+                    Value::Map(vec![
+                        (Value::from("id"), Value::Bytes(ids[1].clone())),
+                        (Value::from("type"), Value::from("public-key")),
+                    ]),
+                ),
+                (
+                    Value::from(3),
+                    Value::Map(vec![
+                        (Value::from("id"), Value::Bytes(b"u2".to_vec())),
+                        (Value::from("name"), Value::from("updated@alpha.example")),
+                        (Value::from("displayName"), Value::from("Updated User")),
+                    ]),
+                ),
+            ]);
+            assert_eq!(
+                send_cred_mgmt(&mut applet, cmd, 0x07, Some(&update_params), Some(&cm_token)),
+                vec![CtapStatus::Ok.as_u8()]
+            );
+            let updated_resp =
+                send_cred_mgmt(&mut applet, cmd, 0x04, Some(&enum_params), Some(&cm_token));
+            let updated_val = cbor::decode_value(&updated_resp[1..]).unwrap();
+            let updated_user = map_entries(
+                cbor::map_get(map_entries(&updated_val), &Value::from(6)).unwrap(),
+            );
+            assert_eq!(
+                cbor::map_get(updated_user, &Value::from("name"))
+                    .unwrap()
+                    .as_text()
+                    .unwrap(),
+                "updated@alpha.example"
+            );
+            assert_eq!(
+                cbor::map_get(updated_user, &Value::from("displayName"))
+                    .unwrap()
+                    .as_text()
+                    .unwrap(),
+                "Updated User"
+            );
+
+            // 0x06 deleteCredential
+            let del_params = Value::Map(vec![(
+                Value::from(2),
+                Value::Map(vec![
+                    (Value::from("id"), Value::Bytes(ids[0].clone())),
+                    (Value::from("type"), Value::from("public-key")),
+                ]),
+            )]);
+            assert_eq!(
+                send_cred_mgmt(&mut applet, cmd, 0x06, Some(&del_params), Some(&cm_token)),
+                vec![CtapStatus::Ok.as_u8()]
+            );
+            assert_eq!(
+                send_cred_mgmt(&mut applet, cmd, 0x06, Some(&del_params), Some(&cm_token)),
+                vec![CtapStatus::NoCredentials.as_u8()]
+            );
+
+            let after_del_resp = send_cred_mgmt(&mut applet, cmd, 0x01, None, Some(&cm_token));
+            let after_del_val = cbor::decode_value(&after_del_resp[1..]).unwrap();
+            assert_eq!(
+                cbor::from_value::<i32>(
+                    cbor::map_get(map_entries(&after_del_val), &Value::from(1)).unwrap()
+                )
+                .unwrap(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn vendor_handler_dispatches_vendor_range_without_shadowing_0x41() {
+        struct EchoVendor;
+        impl VendorHandler for EchoVendor {
+            fn handle_vendor_command(
+                &mut self,
+                cmd: u8,
+                params: &[u8],
+            ) -> Result<Option<Vec<u8>>, CtapStatus> {
+                let mut out = vec![cmd];
+                out.extend_from_slice(params);
+                Ok(Some(out))
+            }
+        }
+
+        let mut plain = FidoApplet::new();
+        assert_eq!(
+            plain.handle_ctap2(&[0x40]),
+            vec![CtapStatus::InvalidCommand.as_u8()]
+        );
+
+        let mut applet = FidoApplet::new().with_vendor_handler(EchoVendor);
+        assert_eq!(
+            applet.handle_ctap2(&[0x40, 0xAB, 0xCD]),
+            vec![0x00, 0x40, 0xAB, 0xCD]
+        );
+        assert_eq!(applet.handle_ctap2(&[0xBF, 0x01]), vec![0x00, 0xBF, 0x01]);
+        // 0x41 remains handled natively as CredentialManagementPreview
+        assert_eq!(
+            applet.handle_ctap2(&[0x41]),
+            vec![CtapStatus::InvalidCbor.as_u8()]
+        );
     }
 }

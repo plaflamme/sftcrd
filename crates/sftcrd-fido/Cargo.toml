@@ -11,9 +11,12 @@ ciborium = { workspace = true }
 cipher = { workspace = true }
 ecdsa = { workspace = true }
 elliptic-curve = { workspace = true }
+figment = { workspace = true }
+hex = { workspace = true }
 hkdf = { workspace = true }
 hmac = { workspace = true }
 p256 = { workspace = true }
+pem-rfc7468 = { workspace = true }
 rand = { workspace = true }
 rsa = { workspace = true }
 serde = { workspace = true }
@@ -23,6 +26,7 @@ serde_repr = { workspace = true }
 sftcrd-key = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
+toml-example = { workspace = true }
 tracing = { workspace = true }
 x509-cert = { workspace = true }
 zeroize = { workspace = true }

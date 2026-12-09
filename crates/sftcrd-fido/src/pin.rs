@@ -27,10 +27,10 @@ const AES_BLOCK_LEN: usize = 16;
 const PIN_HASH_LEN: usize = 16;
 const PIN_TOKEN_LEN: usize = 32;
 const PADDED_PIN_MIN_LEN: usize = 64;
-const MAX_PIN_BYTES: usize = 63;
+pub(crate) const MAX_PIN_BYTES: usize = 63;
 
 pub(crate) const DEFAULT_MIN_PIN_LENGTH: u8 = 4;
-const MAX_PIN_RETRIES: u8 = 8;
+pub(crate) const DEFAULT_MAX_PIN_RETRIES: u8 = 8;
 const MAX_CONSECUTIVE_FAILURES: u8 = 3;
 
 const HKDF_INFO_HMAC: &[u8] = b"CTAP2 HMAC key";
@@ -299,6 +299,7 @@ struct ClientPinResponse {
 pub(crate) struct PinState {
     key_agreement_key: SlotKey,
     pin_hash: Option<Zeroizing<[u8; PIN_HASH_LEN]>>,
+    max_retries: u8,
     retries: u8,
     consecutive_failures: u8,
     min_pin_length: u8,
@@ -313,7 +314,8 @@ impl PinState {
         Self {
             key_agreement_key: generate_key_agreement_key(),
             pin_hash: None,
-            retries: MAX_PIN_RETRIES,
+            max_retries: DEFAULT_MAX_PIN_RETRIES,
+            retries: DEFAULT_MAX_PIN_RETRIES,
             consecutive_failures: 0,
             min_pin_length: DEFAULT_MIN_PIN_LENGTH,
             min_pin_length_rp_ids: Vec::new(),
@@ -326,12 +328,29 @@ impl PinState {
     pub(crate) fn reset(&mut self) {
         self.key_agreement_key = generate_key_agreement_key();
         self.pin_hash = None;
-        self.retries = MAX_PIN_RETRIES;
+        self.retries = self.max_retries;
         self.consecutive_failures = 0;
         self.min_pin_length = DEFAULT_MIN_PIN_LENGTH;
         self.min_pin_length_rp_ids.clear();
         self.force_pin_change = false;
         self.active_token = None;
+    }
+
+    /// Configure initial `max_retries` from [`crate::config::FidoConfig`].
+    pub(crate) const fn set_max_retries(&mut self, max_retries: u8) {
+        self.max_retries = max_retries;
+        self.retries = max_retries;
+    }
+
+    /// Configure an initial Client PIN from [`crate::config::FidoConfig`].
+    pub(crate) fn set_initial_pin(&mut self, pin: &str) {
+        let digest = Sha256::digest(pin.as_bytes());
+        let mut hash = Zeroizing::new([0u8; PIN_HASH_LEN]);
+        hash.copy_from_slice(&digest[..PIN_HASH_LEN]);
+        self.pin_hash = Some(hash);
+        self.retries = self.max_retries;
+        self.consecutive_failures = 0;
+        self.force_pin_change = false;
     }
 
     /// Clear transient power-cycle lockout state, active token, and rotate the ephemeral key.
@@ -487,7 +506,7 @@ impl PinState {
         let pin_hash = self.validate_and_hash_new_pin(&decrypted)?;
 
         self.pin_hash = Some(pin_hash);
-        self.retries = MAX_PIN_RETRIES;
+        self.retries = self.max_retries;
         self.consecutive_failures = 0;
         self.force_pin_change = false;
         Ok(())
@@ -523,7 +542,7 @@ impl PinState {
         let new_hash = self.validate_and_hash_new_pin(&decrypted_new)?;
 
         self.pin_hash = Some(new_hash);
-        self.retries = MAX_PIN_RETRIES;
+        self.retries = self.max_retries;
         self.consecutive_failures = 0;
         self.force_pin_change = false;
         self.active_token = None;
@@ -531,7 +550,13 @@ impl PinState {
     }
 
     fn handle_get_pin_token(&mut self, req: &ClientPinRequest) -> CtapResult<Vec<u8>> {
-        self.issue_pin_token(req, PinPermissions::MC.union(PinPermissions::GA), None)
+        self.issue_pin_token(
+            req,
+            PinPermissions::MC
+                .union(PinPermissions::GA)
+                .union(PinPermissions::CM),
+            None,
+        )
     }
 
     fn handle_get_pin_token_with_permissions(
@@ -558,7 +583,7 @@ impl PinState {
 
         self.verify_pin_hash_enc(&shared, pin_hash_enc)?;
 
-        self.retries = MAX_PIN_RETRIES;
+        self.retries = self.max_retries;
         self.consecutive_failures = 0;
 
         if self.force_pin_change && permissions.has_other_than(PinPermissions::ACFG) {
