@@ -42,6 +42,9 @@ pkcs8 = "0.11"
 rand = "0.10"
 rsa = { version = "0.10", features = ["hazmat", "pkcs1v15"] }
 serde = { version = "1.0", features = ["derive"] }
+serde-indexed = "0.2"
+serde_bytes = "0.11"
+serde_repr = "0.1"
 sftcrd-apdu = { path = "crates/sftcrd-apdu" }
 sftcrd-fido = { path = "crates/sftcrd-fido" }
 sftcrd-ifd-proto = { path = "crates/sftcrd-ifd-proto" }
