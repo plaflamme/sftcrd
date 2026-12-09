@@ -21,6 +21,7 @@ figment = { workspace = true }
 toml-example = { workspace = true }
 
 [dev-dependencies]
+ciborium = { workspace = true }
 keyroost-piv = { workspace = true }
 
 [lints]

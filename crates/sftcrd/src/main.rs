@@ -49,6 +49,11 @@ enum Command {
         /// Port to listen on.
         #[arg(long, default_value_t = 35963u16)]
         port: u16,
+
+        /// Also expose the FIDO2 authenticator as a virtual USB HID device via `/dev/uhid`.
+        #[cfg(target_os = "linux")]
+        #[arg(long)]
+        uhid: bool,
     },
 
     /// Listen on a Unix domain socket for direct `pcscd` IFD handler connections.
@@ -56,7 +61,16 @@ enum Command {
         /// Unix domain socket path to bind (ignored when systemd socket activation is used).
         #[arg(long, default_value = pcscd::DEFAULT_SOCKET_PATH)]
         socket: PathBuf,
+
+        /// Also expose the FIDO2 authenticator as a virtual USB HID device via `/dev/uhid`.
+        #[cfg(target_os = "linux")]
+        #[arg(long)]
+        uhid: bool,
     },
+
+    /// Expose the FIDO2 authenticator as a standalone virtual USB HID device via `/dev/uhid`.
+    #[cfg(target_os = "linux")]
+    Uhid,
 
     /// Print the reference TOML configuration wrapped in a Markdown code block.
     #[command(hide = true)]
@@ -96,21 +110,46 @@ fn main() -> ExitCode {
     };
 
     match args.command {
-        Command::Vpcd { host, port } => vpcd::run(
-            &host,
+        Command::Vpcd {
+            host,
             port,
-            &atr,
-            &mut piv_applet,
-            &mut pgp_applet,
-            &mut fido_applet,
-        ),
-        Command::Pcscd { socket } => pcscd::run(
-            &socket,
-            &atr,
-            &mut piv_applet,
-            &mut pgp_applet,
-            &mut fido_applet,
-        ),
+            #[cfg(target_os = "linux")]
+            uhid,
+        } => {
+            #[cfg(target_os = "linux")]
+            if uhid && let Err(e) = sftcrd::uhid::spawn(fido_applet.clone()) {
+                tracing::error!("cannot start UHID device: {e}");
+                return ExitCode::FAILURE;
+            }
+            vpcd::run(
+                &host,
+                port,
+                &atr,
+                &mut piv_applet,
+                &mut pgp_applet,
+                &mut fido_applet,
+            )
+        }
+        Command::Pcscd {
+            socket,
+            #[cfg(target_os = "linux")]
+            uhid,
+        } => {
+            #[cfg(target_os = "linux")]
+            if uhid && let Err(e) = sftcrd::uhid::spawn(fido_applet.clone()) {
+                tracing::error!("cannot start UHID device: {e}");
+                return ExitCode::FAILURE;
+            }
+            pcscd::run(
+                &socket,
+                &atr,
+                &mut piv_applet,
+                &mut pgp_applet,
+                &mut fido_applet,
+            )
+        }
+        #[cfg(target_os = "linux")]
+        Command::Uhid => sftcrd::uhid::run(fido_applet),
         Command::ConfigReference => unreachable!("handled above"),
     }
 }
@@ -160,7 +199,7 @@ mod tests {
         assert_eq!(vpcd.atr, "3B00");
         assert!(matches!(
             vpcd.command,
-            Command::Vpcd { ref host, port: 12345 } if host == "0.0.0.0"
+            Command::Vpcd { ref host, port: 12345, .. } if host == "0.0.0.0"
         ));
 
         let pcscd = Args::try_parse_from([
@@ -175,11 +214,40 @@ mod tests {
         assert_eq!(pcscd.config, Some(PathBuf::from("/etc/sftcrd.toml")));
         assert!(matches!(
             pcscd.command,
-            Command::Pcscd { ref socket } if socket == Path::new("/tmp/test.sock")
+            Command::Pcscd { ref socket, .. } if socket == Path::new("/tmp/test.sock")
         ));
 
         let cfg_ref = Args::try_parse_from(["sftcrd", "config-reference"])
             .expect("parse config-reference");
         assert!(matches!(cfg_ref.command, Command::ConfigReference));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cli_parses_uhid_flags_and_subcommand() {
+        let pcscd_default = Args::try_parse_from(["sftcrd", "pcscd"]).expect("parse pcscd");
+        assert!(matches!(
+            pcscd_default.command,
+            Command::Pcscd { uhid: false, .. }
+        ));
+
+        let pcscd_uhid =
+            Args::try_parse_from(["sftcrd", "pcscd", "--uhid"]).expect("parse pcscd --uhid");
+        assert!(matches!(
+            pcscd_uhid.command,
+            Command::Pcscd { uhid: true, .. }
+        ));
+
+        let vpcd_uhid =
+            Args::try_parse_from(["sftcrd", "vpcd", "--uhid"]).expect("parse vpcd --uhid");
+        assert!(matches!(
+            vpcd_uhid.command,
+            Command::Vpcd { uhid: true, .. }
+        ));
+
+        let standalone = Args::try_parse_from(["sftcrd", "--config", "/etc/sftcrd.toml", "uhid"])
+            .expect("parse uhid");
+        assert_eq!(standalone.config, Some(PathBuf::from("/etc/sftcrd.toml")));
+        assert!(matches!(standalone.command, Command::Uhid));
     }
 }
