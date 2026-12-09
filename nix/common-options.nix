@@ -90,6 +90,12 @@ withSystem:
               pin_policy = "never";
             };
           };
+
+          fido = {
+            pin = "123456";
+            min_pin_length = 4;
+            user_presence = "accept";
+          };
         };
       '';
     };
