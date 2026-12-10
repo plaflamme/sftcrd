@@ -1143,7 +1143,7 @@ dependencies = [
 
 [[package]]
 name = "sftcrd"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apdu-dispatch",
  "ciborium",
@@ -1165,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "sftcrd-apdu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apdu-dispatch",
  "hex",
@@ -1174,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "sftcrd-fido"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "apdu-app",
@@ -1211,7 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "sftcrd-ifd"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sftcrd-ifd-proto",
  "tracing",
@@ -1220,14 +1220,14 @@ dependencies = [
 
 [[package]]
 name = "sftcrd-ifd-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sftcrd-tlv",
 ]
 
 [[package]]
 name = "sftcrd-key"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "const-oid",
  "ecdsa",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "sftcrd-pgp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apdu-app",
  "apdu-dispatch",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "sftcrd-piv"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "apdu-app",
@@ -1310,7 +1310,7 @@ dependencies = [
 
 [[package]]
 name = "sftcrd-tlv"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "sha1"
