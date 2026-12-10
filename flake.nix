@@ -40,8 +40,8 @@
     flake-parts.lib.mkFlake { inherit inputs; } (
       { withSystem, ... }:
       let
-        nixosModule = import ./nix/module.nix withSystem;
-        darwinModule = import ./nix/darwin-module.nix withSystem;
+        nixosModule = import ./nix/modules/nixos.nix withSystem;
+        darwinModule = import ./nix/modules/darwin.nix withSystem;
       in
       {
 

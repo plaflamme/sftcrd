@@ -14,7 +14,7 @@ Pure-Rust software smart card and FIDO2 authenticator (`sftcrd`) implementing PI
 - `crates/sftcrd-ifd-proto/`: Wire protocol shared between `sftcrd pcscd` and `sftcrd-ifd`.
 - `crates/sftcrd-ifd/`: PC/SC-Lite IFD Handler v3 `cdylib` (`libsftcrd_ifd.so` / `libsftcrd_ifd.dylib`) bridging `pcscd` / SmartCardServices to `sftcrd` over a Unix domain socket (`abi.rs`, `channel.rs`, `ffi.rs`).
 - `crates/sftcrd/`: Daemon library and CLI binary (`main.rs`, `session.rs`, `pcscd.rs`, `vpcd.rs`, `uhid.rs`), including the hidden `config-reference` subcommand (`toml-example`).
-- `nix/`: NixOS (`module.nix`) and nix-darwin (`darwin-module.nix`) modules sharing `common-options.nix`, mdbook documentation (`docs.nix`), portable release tarballs & `.deb` packaging (`release/`), NixOS VM E2E checks (`checks/`), and CI-only macOS E2E apps (`apps/`).
+- `nix/`: NixOS (`modules/nixos.nix`) and nix-darwin (`modules/darwin.nix`) modules sharing `modules/common-options.nix`, mdbook documentation (`docs.nix`), portable release tarballs & `.deb` packaging (`release/`), NixOS VM E2E checks (`checks/`), and CI-only macOS E2E apps (`apps/`).
 - `docs/`: mdbook documentation chapters (`installation/`, `applets.md`, `cli.md`, `config.md`, `development.md`); `README.md` is mounted directly as the book overview (`index.md`).
 
 ## Verification
@@ -45,6 +45,6 @@ nix build -L .#docs
 
 - **Commits:** Use [Conventional Commits](https://www.conventionalcommits.org/) (e.g. `feat(fido): ...`, `fix(piv): ...`, `docs: ...`, `refactor(pgp): ...`).
 - **Issue tracking:** Track tasks with beads (`bd list`, `bd show <id>`, `bd close <id>`).
-- **Config & CLI parity:** When adding or changing CLI options in `crates/sftcrd/src/main.rs`, update `nix/common-options.nix` / `nix/module.nix` / `nix/darwin-module.nix` and `docs/cli.md` as appropriate. When changing TOML config structs (`CardConfig`, `PivConfig`, `PgpConfig`, `FidoConfig`), keep `toml-example` derives/annotations up to date so `sftcrd config-reference` stays accurate.
+- **Config & CLI parity:** When adding or changing CLI options in `crates/sftcrd/src/main.rs`, update `nix/modules/{common-options,nixos,darwin}.nix` and `docs/cli.md` as appropriate. When changing TOML config structs (`CardConfig`, `PivConfig`, `PgpConfig`, `FidoConfig`), keep `toml-example` derives/annotations up to date so `sftcrd config-reference` stays accurate.
 - **Rustdoc cleanliness:** Keep doc comments valid across all workspace crates (`rustdoc::all = "deny"`), as `nix build .#docs` builds workspace rustdoc.
 - **Testing:** Keep `cargo test --workspace` self-contained without requiring live `pcscd`, `/dev/uhid`, or SmartCardServices; exercise full PC/SC, `vpcd`, and `uhid` integration in `nix/checks/`.

@@ -10,7 +10,7 @@
 }:
 # macOS portable build:
 # - Packages sftcrd binary and ifd-sftcrd.bundle with Info.plist metadata
-#   matching nix/darwin-module.nix
+#   matching nix/modules/darwin.nix
 # - Rewrites libsftcrd_ifd.dylib install_name to @rpath/libsftcrd_ifd.dylib
 #   and re-signs ad-hoc for Apple Silicon
 let
