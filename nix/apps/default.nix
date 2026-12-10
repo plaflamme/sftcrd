@@ -107,6 +107,12 @@ let
                   ]
                   ++ extraPackages;
                   text = ''
+                    if [ "''${CI:-}" != "true" ] || [ "''${GITHUB_ACTIONS:-}" != "true" ]; then
+                      echo "ERROR: ${appName} is intended to run only on ephemeral GitHub Actions CI runners (CI=true and GITHUB_ACTIONS=true)." >&2
+                      echo "Running it on a personal macOS machine will overwrite your nix-darwin generation, /etc/reader.conf, SmartCardServices drivers, and launchd services." >&2
+                      exit 1
+                    fi
+
                     tail_pid=""
                     cleanup() {
                       if [ -n "$tail_pid" ]; then

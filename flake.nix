@@ -17,19 +17,26 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
     };
-    keyroost = {
-      url = "github:framefilter/keyroost/v0.16.0";
-      inputs.flake-parts.follows = "flake-parts";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    keyroost.url = "github:framefilter/keyroost/v0.17.0";
     nix-darwin = {
       url = "github:nix-darwin/nix-darwin/master";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    nix-wrapper-modules = {
+      url = "github:nix-community/nix-wrapper-modules";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
   outputs =
-    inputs@{ flake-parts, keyroost, nix-darwin, ... }:
+    inputs@{
+      self,
+      flake-parts,
+      keyroost,
+      nix-darwin,
+      nix-wrapper-modules,
+      ...
+    }:
     flake-parts.lib.mkFlake { inherit inputs; } (
       { withSystem, ... }:
       let
@@ -67,14 +74,6 @@
           }@psArgs:
           let
             keyroostctl = keyroost.packages.${system}.keyroostctl;
-            eval = pkgs.lib.evalModules {
-              modules = [
-                nixosModule
-                darwinModule
-                { _module.check = false; }
-              ];
-            };
-            optionsDoc = pkgs.nixosOptionsDoc { options = eval.options; };
             craneLib = config.rust-project.crane-lib;
             src = config.rust-project.src;
             sftcrd = config.packages.sftcrd;
@@ -111,7 +110,14 @@
             packages = {
               default = sftcrd;
               docs = pkgs.callPackage ./nix/docs.nix {
-                inherit optionsDoc sftcrd rustdoc;
+                inherit
+                  self
+                  nix-wrapper-modules
+                  nixosModule
+                  darwinModule
+                  sftcrd
+                  rustdoc
+                  ;
               };
             }
             // releasePackages;

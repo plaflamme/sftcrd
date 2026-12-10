@@ -12,6 +12,4 @@ The FIDO2 applet is always accessible over PC/SC APDU (Linux and macOS). On Linu
 
 ## Full TOML Reference
 
-```{=include=}
-config-reference.md
-```
+{{#include generated/config-reference.md}}

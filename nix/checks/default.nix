@@ -18,11 +18,16 @@ let
     in
     builtins.listToAttrs (
       map
-        (test: {
-          name = "e2e-${suite}-${test}";
-          value = pkgs.testers.runNixOSTest {
+        (
+          test:
+          let
+            name = "e2e-${suite}-${test}";
+          in
+          {
+            inherit name;
+            value = pkgs.testers.runNixOSTest {
 
-            name = "${suite}-${test}";
+              inherit name;
 
             imports =
               pkgs.lib.optional (builtins.pathExists commonModule) commonModule
