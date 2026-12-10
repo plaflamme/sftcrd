@@ -20,6 +20,7 @@ The package depends on `pcscd` and installs:
 - `/usr/lib/pcsc/drivers/libsftcrd_ifd.so` — PC/SC-Lite IFD handler
 - `/usr/lib/sysusers.d/sftcrd.conf` — creates the unprivileged `sftcrd` system user and group
 - `/usr/lib/udev/rules.d/60-sftcrd.rules` — grants group `sftcrd` access to `/dev/uhid` and `uaccess` for virtual `hidraw` devices
+- `/usr/share/polkit-1/rules.d/50-sftcrd-pcscd.rules` — allows local users (including headless/SSH sessions) to access the `sftcrd` reader via `pcscd` when `polkitd` is active
 - `/usr/lib/systemd/system/sftcrd.socket` & `sftcrd.service` — socket-activated systemd units running as `sftcrd:sftcrd` (disabled by default)
 - `/usr/lib/systemd/system/pcscd.service.d/sftcrd.conf` — orders `pcscd.service` after `sftcrd.socket` and grants access to `/run/sftcrd`
 - `/etc/reader.conf.d/sftcrd.conf` — registers the `sftcrd` reader at `/run/sftcrd/sftcrd.sock`
@@ -52,5 +53,3 @@ Verify that `pcscd` sees the virtual card:
 ```bash
 opensc-tool -l
 ```
-
-> **Note:** On Debian/Ubuntu systems with `polkit`, headless or non-console sessions (such as CI runners or SSH) may need a polkit rule allowing `org.debian.pcsc-lite.access_pcsc` and `org.debian.pcsc-lite.access_card` for non-root users to query `pcscd`.

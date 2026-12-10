@@ -40,6 +40,20 @@ let
     KERNEL=="hidraw*", SUBSYSTEM=="hidraw", KERNELS=="0003:1209:5F7C.*", TAG+="uaccess", MODE="0660"
   '';
 
+  polkitRules = pkgs.writeText "50-sftcrd-pcscd.rules" ''
+    polkit.addRule(function(action, subject) {
+      if (action.id == "org.debian.pcsc-lite.access_pcsc") {
+        return polkit.Result.YES;
+      }
+      if (action.id == "org.debian.pcsc-lite.access_card") {
+        var reader = action.lookup("reader");
+        if (reader && reader.indexOf("sftcrd") === 0) {
+          return polkit.Result.YES;
+        }
+      }
+    });
+  '';
+
   defaultEnv = pkgs.writeText "sftcrd-default" ''
     # Extra arguments passed to `sftcrd pcscd` (e.g. --config /etc/sftcrd/config.toml --uhid)
     SFTCRD_ARGS=""
@@ -155,6 +169,11 @@ let
         file_info.mode = 420; # 0644
       }
       {
+        src = "${polkitRules}";
+        dst = "/usr/share/polkit-1/rules.d/50-sftcrd-pcscd.rules";
+        file_info.mode = 420; # 0644
+      }
+      {
         src = "${sftcrdSocket}";
         dst = "/usr/lib/systemd/system/sftcrd.socket";
         file_info.mode = 420; # 0644
@@ -216,6 +235,7 @@ pkgs.stdenv.mkDerivation {
     printf '%s\n' "$contents" | grep -q './etc/default/sftcrd'
     printf '%s\n' "$contents" | grep -q './usr/lib/sysusers.d/sftcrd.conf'
     printf '%s\n' "$contents" | grep -q './usr/lib/udev/rules.d/60-sftcrd.rules'
+    printf '%s\n' "$contents" | grep -q './usr/share/polkit-1/rules.d/50-sftcrd-pcscd.rules'
     printf '%s\n' "$contents" | grep -q './usr/lib/systemd/system/sftcrd.socket'
     printf '%s\n' "$contents" | grep -q './usr/lib/systemd/system/sftcrd.service'
     printf '%s\n' "$contents" | grep -q './usr/lib/systemd/system/pcscd.service.d/sftcrd.conf'

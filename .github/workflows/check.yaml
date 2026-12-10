@@ -87,16 +87,6 @@ jobs:
           sftcrd --version
           id sftcrd
 
-          sudo mkdir -p /etc/polkit-1/rules.d
-          sudo tee /etc/polkit-1/rules.d/50-pcscd.rules >/dev/null <<'EOF'
-          polkit.addRule(function(action, subject) {
-            if (action.id == "org.debian.pcsc-lite.access_pcsc" ||
-                action.id == "org.debian.pcsc-lite.access_card") {
-              return polkit.Result.YES;
-            }
-          });
-          EOF
-
           sudo systemctl start sftcrd.socket
           test -S /run/sftcrd/sftcrd.sock
 
