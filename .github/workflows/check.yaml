@@ -105,6 +105,8 @@ jobs:
       - name: Dump Linux diagnostic logs
         if: failure() && runner.os == 'Linux'
         run: |
+          echo "=== /run/sftcrd ==="
+          ls -la /run/sftcrd || true
           echo "=== systemctl status sftcrd ==="
           sudo systemctl status sftcrd.socket sftcrd.service --no-pager || true
           echo "=== journalctl sftcrd ==="

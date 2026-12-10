@@ -28,6 +28,7 @@ let
     Wants=sftcrd.socket
 
     [Service]
+    SupplementaryGroups=sftcrd
     ReadWritePaths=-/run/sftcrd
   '';
 
@@ -67,6 +68,8 @@ let
 
     [Socket]
     ListenStream=/run/sftcrd/sftcrd.sock
+    SocketUser=sftcrd
+    SocketGroup=sftcrd
     SocketMode=0660
     DirectoryMode=0755
 
@@ -104,6 +107,7 @@ let
     fi
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
       systemctl daemon-reload || true
+      systemctl reset-failed sftcrd.socket >/dev/null 2>&1 || true
     fi
   '';
 
