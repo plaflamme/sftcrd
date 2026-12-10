@@ -93,7 +93,7 @@
                 RUSTDOCFLAGS = "-Z unstable-options --enable-index-page";
               }
             );
-            releasePackages = import ./nix/release.nix {
+            releasePackages = import ./nix/release {
               inherit (pkgs) lib;
               inherit
                 pkgs

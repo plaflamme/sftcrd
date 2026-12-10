@@ -14,7 +14,7 @@ Pure-Rust software smart card and FIDO2 authenticator (`sftcrd`) implementing PI
 - `crates/sftcrd-ifd-proto/`: Wire protocol shared between `sftcrd pcscd` and `sftcrd-ifd`.
 - `crates/sftcrd-ifd/`: PC/SC-Lite IFD Handler v3 `cdylib` (`libsftcrd_ifd.so` / `libsftcrd_ifd.dylib`) bridging `pcscd` / SmartCardServices to `sftcrd` over a Unix domain socket (`abi.rs`, `channel.rs`, `ffi.rs`).
 - `crates/sftcrd/`: Daemon library and CLI binary (`main.rs`, `session.rs`, `pcscd.rs`, `vpcd.rs`, `uhid.rs`), including the hidden `config-reference` subcommand (`toml-example`).
-- `nix/`: NixOS (`module.nix`) and nix-darwin (`darwin-module.nix`) modules sharing `common-options.nix`, mdbook documentation (`docs.nix`), portable release tarballs & `.deb` packaging (`release.nix`), NixOS VM E2E checks (`checks/`), and CI-only macOS E2E apps (`apps/`).
+- `nix/`: NixOS (`module.nix`) and nix-darwin (`darwin-module.nix`) modules sharing `common-options.nix`, mdbook documentation (`docs.nix`), portable release tarballs & `.deb` packaging (`release/`), NixOS VM E2E checks (`checks/`), and CI-only macOS E2E apps (`apps/`).
 - `docs/`: mdbook documentation chapters (`installation/`, `applets.md`, `cli.md`, `config.md`, `development.md`); `README.md` is mounted directly as the book overview (`index.md`).
 
 ## Verification
