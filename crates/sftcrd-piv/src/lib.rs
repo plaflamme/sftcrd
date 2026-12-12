@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+mod aid;
 mod attest;
 mod auth;
 pub mod config;
@@ -26,10 +27,11 @@ mod piv;
 mod slot;
 mod tlv;
 
+use aid::AID;
 pub use attest::Attestation;
 pub use constants::DEFAULT_SERIAL;
 pub use data::PivData;
-use iso7816::{Instruction, response::Status};
+use iso7816::{App, Instruction, response::Status};
 use management::MgmtKeySlot;
 use pin::Pin;
 use sftcrd_apdu::CommandView;
@@ -84,7 +86,7 @@ impl Default for PivApplet {
 
 impl iso7816::App for PivApplet {
     fn aid(&self) -> iso7816::Aid {
-        iso7816::Aid::new_truncatable(&constants::AID_FULL, constants::AID_RID.len())
+        AID
     }
 }
 
@@ -93,13 +95,26 @@ impl apdu_app::App for PivApplet {
         &mut self,
         _interface: iso7816::Interface,
         apdu: apdu_app::CommandView<'_>,
-        _reply: &mut apdu_app::VecView<u8>,
+        reply: &mut apdu_app::VecView<u8>,
     ) -> apdu_app::Result {
         tracing::debug!(class = %Trace::Byte(apdu.class().into_inner()), ins = %Trace::Ins(apdu.instruction()), p1 = %Trace::Byte(apdu.p1), p2 = %Trace::Byte(apdu.p2), "select");
 
         // Selecting the applet clears in-memory state
         self.pin.session_end();
         self.puk.session_end();
+
+        let aid = self.aid();
+        let tpl = aid::ApplicationPropertyTemplate::from_aid(&aid);
+
+        let tpl =
+            sftcrd_tlv::Encoder::encode_tlv(&tpl).map_err(|_| iso7816::Status::NotEnoughMemory)?;
+
+        // NIST SP 800-73-4 Part 2 §3.1.1: a successful SELECT by AID
+        // returns the Application Property Template; hosts such as
+        // OpenSC's PIV driver require it to recognise the card as PIV.
+        reply
+            .extend_from_slice(&tpl)
+            .map_err(|_| Status::NotEnoughMemory)?;
 
         Ok(())
     }
@@ -225,10 +240,82 @@ impl PivApplet {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use aid::{AID_FULL, AID_RID};
+    use apdu_dispatch::dispatch::ApduDispatch;
+    use apdu_dispatch::interchanges::{Channel, Data};
+
+    const SW_OK: [u8; 2] = [0x90, 0x00];
+
+    /// Drive a single [`PivApplet`] through [`ApduDispatch`] with one APDU,
+    /// the way a reader front-end does.
+    fn transmit(applet: &mut PivApplet, apdu: &[u8]) -> Vec<u8> {
+        let contact = Channel::new();
+        let contactless = Channel::new();
+        let (mut req, contact_rp) = contact.split().expect("contact channel");
+        let (_, contactless_rp) = contactless.split().expect("contactless channel");
+        let mut dispatch = ApduDispatch::new(contact_rp, contactless_rp);
+
+        req.request(Data::from_slice(apdu).expect("apdu fits"))
+            .expect("queue request");
+        let iface = dispatch.poll(&mut [applet]);
+        assert_eq!(iface, Some(iso7816::Interface::Contact));
+        req.take_response().expect("response").to_vec()
+    }
+
     #[test]
     fn test_piv_applet_creation() {
-        use super::*;
         let applet = PivApplet::new();
         assert_eq!(applet.serial, DEFAULT_SERIAL);
+    }
+
+    #[test]
+    fn select_returns_application_property_template() {
+        let mut applet = PivApplet::new();
+        let resp = transmit(&mut applet, &keyroost_piv::select());
+
+        // The exact bytes a YubiKey presents: the APT (`61 11` with the
+        // PIX `4F 06` and the coexistent RID `79 07 4F 05`) plus SW 9000.
+        let expected: Vec<u8> = [
+            0x61, 0x11, 0x4F, 0x06, 0x00, 0x00, 0x10, 0x00, 0x01, 0x00, 0x79, 0x07, 0x4F, 0x05,
+            0xA0, 0x00, 0x00, 0x03, 0x08,
+        ]
+        .into_iter()
+        .chain(SW_OK)
+        .collect();
+        assert_eq!(resp, expected);
+    }
+
+    #[test]
+    fn select_full_aid_returns_application_property_template() {
+        let mut applet = PivApplet::new();
+        let resp = transmit(&mut applet, &keyroost_piv::select_full());
+        let expected = [
+            0x61,
+            0x11,
+            0x4F,
+            0x06,
+            AID_FULL[AID_RID.len()],
+            AID_FULL[AID_RID.len() + 1],
+            AID_FULL[AID_RID.len() + 2],
+            AID_FULL[AID_RID.len() + 3],
+            AID_FULL[AID_RID.len() + 4],
+            AID_FULL[AID_RID.len() + 5],
+            0x79,
+            0x07,
+            0x4F,
+            0x05,
+            AID_RID[0],
+            AID_RID[1],
+            AID_RID[2],
+            AID_RID[3],
+            AID_RID[4],
+        ];
+
+        assert!(
+            resp.starts_with(&expected),
+            "select response missing APT: {resp:02X?}"
+        );
+        assert!(resp.ends_with(&SW_OK), "select failed: {resp:02X?}");
     }
 }
