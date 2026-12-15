@@ -10,25 +10,12 @@
     piv.slots = {
       "9c".key = "p256";
       "9d" = {
-        key = ''
-          -----BEGIN PRIVATE KEY-----
-          MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgYMU8CVjfJeB+70ru
-          /NHmQO6CQSZFQmisQ79g//CB/4WhRANCAATHXXM5uR7Wo+zCW1bycqXoqy/9wRVQ
-          v75NJ4SWaIbfBJB1wobcA3M3qcIhRgtE3dxX3MX9yxFBcF7JQ6X/bLfI
-          -----END PRIVATE KEY-----
-        '';
-        cert = ''
-          -----BEGIN CERTIFICATE-----
-          MIIBfDCCASOgAwIBAgIUMXKZt0dmUfE2X2xvwgS2jme2SlcwCgYIKoZIzj0EAwIw
-          FDESMBAGA1UEAwwJVGVzdCBQMjU2MB4XDTI2MTExNjIzMjA1NFoXDTI3MTExNjIz
-          MjA1NFowFDESMBAGA1UEAwwJVGVzdCBQMjU2MFkwEwYHKoZIzj0CAQYIKoZIzj0D
-          AQcDQgAEx11zObke1qPswltW8nKl6Ksv/cEVUL++TSeElmiG3wSQdcKG3ANzN6nC
-          IUYLRN3cV9zF/csRQXBeyUOl/2y3yKNTMFEwHQYDVR0OBBYEFAKTdKwoRczwK2CM
-          eWdSjePzTwTgMB8GA1UdIwQYMBaAFAKTdKwoRczwK2CMeWdSjePzTwTgMA8GA1Ud
-          EwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDRwAwRAIgbr2Vrt04qfVTfniWYaVIZHUT
-          4sbPin4eBgn48tqnhKECIFmGGFkIJuy8rTq3zdj06vaFQtgf1aNqpWLeWxCxU4hy
-          -----END CERTIFICATE-----
-        '';
+        key = "p256";
+        cert = {
+          subject = "CN=Test P256";
+          validity_days = 365;
+          serial = 42;
+        };
         pin_policy = "always";
         touch_policy = "always";
       };
@@ -60,6 +47,10 @@
     assert slot_9d["cert_present"] == True, f"Invalid cert_present: {slot_9d["cert_present"]=}"
     # assert slot_9d["pin_policy"] == "always", f"Invalid pin_policy: {slot_9d["pin_policy"]=}"
     # assert slot_9d["touch_policy"] == "always", f"Invalid touch_policy: {slot_9d["touch_policy"]=}"
+
+    keyroostctl("piv cert export --slot 9d --out /tmp/9d.pem --overwrite")
+    subject_out = host.succeed("openssl x509 -in /tmp/9d.pem -noout -subject -nameopt RFC2253").strip()
+    assert subject_out == "subject=CN=Test P256", f"Unexpected 9d cert subject: {subject_out!r}"
 
     slot_9c = get_slot(output, "9c")
     assert slot_9c["key_present"] == True, f"Invalid key_present: {slot_9c["key_present"]=}"

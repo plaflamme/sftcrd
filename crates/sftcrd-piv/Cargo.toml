@@ -11,6 +11,7 @@ apdu-dispatch = { workspace = true }
 cipher = { workspace = true }
 des = { workspace = true }
 ecdsa = { workspace = true }
+ed25519-dalek = { workspace = true }
 elliptic-curve = { workspace = true }
 figment = { workspace = true }
 hex = { workspace = true }
@@ -33,7 +34,6 @@ x509-cert = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-ed25519-dalek = { workspace = true }
 keyroost-piv = { workspace = true }
 x25519-dalek = { workspace = true }
 
