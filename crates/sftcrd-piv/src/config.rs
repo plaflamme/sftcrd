@@ -4,7 +4,7 @@
 //! configuration providers (such as TOML files loaded with [`figment`]),
 //! including support for PEM-encoded keys and certificates.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
@@ -15,6 +15,17 @@ use pkcs8::der::{Decode, Encode};
 use serde::Deserialize;
 use sftcrd_tlv::{BerLength, DecodeValue, Encode as _, EncodeError, EncodeValue, tlv_struct};
 use toml_example::TomlExample;
+use x509_cert::builder::{Builder as _, Profile};
+use x509_cert::der::asn1::Ia5String;
+use x509_cert::ext::pkix::name::GeneralName;
+use x509_cert::ext::pkix::{
+    BasicConstraints, ExtendedKeyUsage, KeyUsage, KeyUsages, SubjectAltName,
+};
+use x509_cert::ext::{Extension, ToExtension as _};
+use x509_cert::name::Name;
+use x509_cert::serial_number::SerialNumber;
+use x509_cert::spki::ObjectIdentifier;
+use x509_cert::time::Validity;
 
 use crate::PivApplet;
 use crate::piv::{MgmtAlg, PinPolicy, RsaBits, Slot, TouchPolicy};
@@ -155,16 +166,10 @@ pub struct SlotConfig {
     /// or an algorithm name to generate a random key (`"p256"`, `"p384"`, `"p521"`, `"rsa1024"`, `"rsa2048"`, `"rsa3072"`, `"rsa4096"`; sets origin to `"generated"`).
     #[toml_example(default = "p256", require)]
     pub key: Option<String>,
-    /// PEM-encoded X.509 certificate (`BEGIN CERTIFICATE`).
-    #[toml_example(
-        default = """
------BEGIN CERTIFICATE-----
-...
------END CERTIFICATE-----
-""",
-        require
-    )]
-    pub cert: Option<String>,
+    /// Certificate for the slot: either a PEM-encoded X.509 certificate (`BEGIN CERTIFICATE`),
+    /// or a `[piv.slots.<slot>.cert]` table to generate a certificate on startup.
+    #[toml_example(nesting, require)]
+    pub cert: Option<SlotCertConfig>,
     /// Override the key's origin, either `"imported"` or `"generated"`.
     #[toml_example(default = "imported", require)]
     pub origin: Option<String>,
@@ -174,6 +179,103 @@ pub struct SlotConfig {
     /// Touch policy: `"never"`, `"always"`, or `"cached"`.
     #[toml_example(default = "never", require)]
     pub touch_policy: Option<String>,
+}
+
+/// Certificate configuration for a PIV slot.
+///
+/// Accepts either a PEM-encoded X.509 certificate string or a table of
+/// parameters to generate a certificate on startup.
+#[derive(Debug, Clone)]
+pub enum SlotCertConfig {
+    /// PEM-encoded X.509 certificate (`BEGIN CERTIFICATE`).
+    Pem(String),
+    /// Parameters for generating a certificate on startup.
+    Generate(CertGenConfig),
+}
+
+impl<'de> Deserialize<'de> for SlotCertConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SlotCertVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for SlotCertVisitor {
+            type Value = SlotCertConfig;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a PEM-encoded certificate string or a certificate generation table")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(SlotCertConfig::Pem(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(SlotCertConfig::Pem(value))
+            }
+
+            fn visit_map<M>(self, map: M) -> Result<Self::Value, M::Error>
+            where
+                M: serde::de::MapAccess<'de>,
+            {
+                CertGenConfig::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(SlotCertConfig::Generate)
+            }
+        }
+
+        deserializer.deserialize_any(SlotCertVisitor)
+    }
+}
+
+impl TomlExample for SlotCertConfig {
+    fn toml_example() -> String {
+        CertGenConfig::toml_example()
+    }
+
+    fn toml_example_with_prefix(label: &str, label_format: (&str, &str), prefix: &str) -> String {
+        CertGenConfig::toml_example_with_prefix(label, label_format, prefix)
+    }
+}
+
+/// Parameters for generating a PIV slot certificate on startup.
+#[derive(TomlExample, Debug, Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct CertGenConfig {
+    /// X.509 Subject Distinguished Name (e.g. `"CN=PIV 9A"`).
+    /// Defaults to `"CN=PIV <SLOT>"` when omitted.
+    #[toml_example(default = "CN=PIV 9A", require)]
+    pub subject: Option<String>,
+    /// Certificate validity in days from startup (defaults to `3650`).
+    #[toml_example(default = 3650)]
+    pub validity_days: Option<u64>,
+    /// Explicit positive certificate serial number (random if omitted).
+    #[toml_example(default = 1)]
+    pub serial: Option<u64>,
+    /// Key usage flags (e.g. `["digital_signature", "key_encipherment"]`).
+    /// Defaults to standard PIV usage for the slot when omitted.
+    #[toml_example(default = ["digital_signature"])]
+    pub key_usage: Option<Vec<String>>,
+    /// Extended key usage names (`"client_auth"`, `"server_auth"`, `"email_protection"`,
+    /// `"code_signing"`, `"time_stamping"`, `"smartcard_logon"`) or dotted OIDs.
+    #[toml_example(default = ["client_auth"])]
+    pub extended_key_usage: Option<Vec<String>>,
+    /// Subject Alternative Name entries (`"email:..."`, `"dns:..."`, `"uri:..."`).
+    #[toml_example(default = ["email:user@example.com"])]
+    pub san: Option<Vec<String>>,
+    /// Whether to mark the certificate as a CA (`BasicConstraints { ca: true }`).
+    #[toml_example(default = false)]
+    pub is_ca: Option<bool>,
+    /// Another configured slot (e.g. `"82"`) whose key and certificate subject
+    /// act as the issuer; self-signed when omitted.
+    #[toml_example(default = "82")]
+    pub issuer_slot: Option<String>,
 }
 
 impl FromStr for PinPolicy {
@@ -349,10 +451,8 @@ pub(crate) fn parse_pem_cert(pem_str: &str) -> Result<x509_cert::Certificate, Co
         .map_err(|e| ConfigError::CertError(format!("cannot decode certificate: {e:?}")))
 }
 
-/// Parse a PEM-encoded X.509 certificate and encode it into a PIV certificate data object.
-pub(crate) fn parse_pem_cert_object(pem_str: &str) -> Result<Vec<u8>, ConfigError> {
-    let cert = parse_pem_cert(pem_str)?;
-
+/// Encode an X.509 certificate into a PIV certificate data object.
+fn encode_piv_cert_object(cert: &x509_cert::Certificate) -> Result<Vec<u8>, ConfigError> {
     let cert_data = CertificateData {
         cert: &cert
             .to_der()
@@ -364,6 +464,319 @@ pub(crate) fn parse_pem_cert_object(pem_str: &str) -> Result<Vec<u8>, ConfigErro
     cert_data
         .encode_tlv()
         .map_err(|e| ConfigError::CertError(format!("cannot encode certificate: {e:?}")))
+}
+
+/// Parse a PEM-encoded X.509 certificate and encode it into a PIV certificate data object.
+#[cfg(test)]
+pub(crate) fn parse_pem_cert_object(pem_str: &str) -> Result<Vec<u8>, ConfigError> {
+    let cert = parse_pem_cert(pem_str)?;
+    encode_piv_cert_object(&cert)
+}
+
+/// X.509 certificate profile for generated PIV slot certificates.
+struct SlotCertProfile {
+    issuer: Name,
+    subject: Name,
+    is_ca: bool,
+    key_usage: Option<KeyUsage>,
+    extended_key_usage: Vec<ObjectIdentifier>,
+    san: Vec<GeneralName>,
+}
+
+impl Profile for SlotCertProfile {
+    fn get_issuer(&self, _subject: &Name) -> Name {
+        self.issuer.clone()
+    }
+
+    fn get_subject(&self) -> Name {
+        self.subject.clone()
+    }
+
+    fn build_extensions(
+        &self,
+        _subject_public_key_info: x509_cert::spki::SubjectPublicKeyInfoRef<'_>,
+        _issuer_public_key_info: x509_cert::spki::SubjectPublicKeyInfoRef<'_>,
+        tbs: &x509_cert::TbsCertificate,
+    ) -> x509_cert::builder::Result<Vec<Extension>> {
+        let mut extensions = Vec::new();
+        extensions.push(
+            BasicConstraints {
+                ca: self.is_ca,
+                path_len_constraint: None,
+            }
+            .to_extension(tbs.subject(), &extensions)?,
+        );
+        if let Some(usage) = self.key_usage {
+            extensions.push(usage.to_extension(tbs.subject(), &extensions)?);
+        }
+        if !self.extended_key_usage.is_empty() {
+            extensions.push(
+                ExtendedKeyUsage(self.extended_key_usage.clone())
+                    .to_extension(tbs.subject(), &extensions)?,
+            );
+        }
+        if !self.san.is_empty() {
+            extensions
+                .push(SubjectAltName(self.san.clone()).to_extension(tbs.subject(), &extensions)?);
+        }
+        Ok(extensions)
+    }
+}
+
+fn default_slot_key_usage(slot: Slot, key: &SlotKey) -> KeyUsage {
+    match slot {
+        Slot::Signature => KeyUsage(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+        Slot::KeyManagement => match key {
+            SlotKey::Rsa(_) => KeyUsage(KeyUsages::KeyEncipherment.into()),
+            _ => KeyUsage(KeyUsages::KeyAgreement.into()),
+        },
+        Slot::Authentication | Slot::CardAuthentication => {
+            KeyUsage(KeyUsages::DigitalSignature.into())
+        }
+        Slot::Retired(_) => KeyUsage(KeyUsages::DigitalSignature | KeyUsages::KeyEncipherment),
+    }
+}
+
+fn parse_key_usage_flags(values: &[String]) -> Result<Option<KeyUsage>, ConfigError> {
+    let mut usage: Option<KeyUsage> = None;
+    for raw in values {
+        let flag = match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "digital_signature" | "digitalsignature" => KeyUsages::DigitalSignature,
+            "non_repudiation" | "nonrepudiation" | "content_commitment" | "contentcommitment" => {
+                KeyUsages::NonRepudiation
+            }
+            "key_encipherment" | "keyencipherment" => KeyUsages::KeyEncipherment,
+            "data_encipherment" | "dataencipherment" => KeyUsages::DataEncipherment,
+            "key_agreement" | "keyagreement" => KeyUsages::KeyAgreement,
+            "key_cert_sign" | "keycertsign" => KeyUsages::KeyCertSign,
+            "crl_sign" | "crlsign" => KeyUsages::CRLSign,
+            "encipher_only" | "encipheronly" => KeyUsages::EncipherOnly,
+            "decipher_only" | "decipheronly" => KeyUsages::DecipherOnly,
+            other => {
+                return Err(ConfigError::CertError(format!(
+                    "invalid key_usage '{other}'"
+                )));
+            }
+        };
+        usage = Some(match usage {
+            Some(prev) => KeyUsage(prev.0 | flag),
+            None => KeyUsage(flag.into()),
+        });
+    }
+    Ok(usage)
+}
+
+fn parse_extended_key_usage(values: &[String]) -> Result<Vec<ObjectIdentifier>, ConfigError> {
+    values
+        .iter()
+        .map(|raw| {
+            let norm = raw.trim().to_ascii_lowercase().replace('-', "_");
+            match norm.as_str() {
+                "server_auth" | "serverauth" => {
+                    Ok(ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.1"))
+                }
+                "client_auth" | "clientauth" => {
+                    Ok(ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.2"))
+                }
+                "code_signing" | "codesigning" => {
+                    Ok(ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.3"))
+                }
+                "email_protection" | "emailprotection" => {
+                    Ok(ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.4"))
+                }
+                "time_stamping" | "timestamping" => {
+                    Ok(ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.8"))
+                }
+                "smartcard_logon" | "smartcardlogon" => {
+                    Ok(ObjectIdentifier::new_unwrap("1.3.6.1.4.1.311.20.2.2"))
+                }
+                _ => ObjectIdentifier::new(raw.trim()).map_err(|_| {
+                    ConfigError::CertError(format!("invalid extended_key_usage '{raw}'"))
+                }),
+            }
+        })
+        .collect()
+}
+
+fn parse_san_entries(values: &[String]) -> Result<Vec<GeneralName>, ConfigError> {
+    values
+        .iter()
+        .map(|raw| {
+            let trimmed = raw.trim();
+            if let Some(rest) = trimmed.strip_prefix("email:") {
+                Ia5String::new(rest)
+                    .map(GeneralName::Rfc822Name)
+                    .map_err(|_| ConfigError::CertError(format!("invalid SAN email '{rest}'")))
+            } else if let Some(rest) = trimmed.strip_prefix("dns:") {
+                Ia5String::new(rest)
+                    .map(GeneralName::DnsName)
+                    .map_err(|_| ConfigError::CertError(format!("invalid SAN DNS name '{rest}'")))
+            } else if let Some(rest) = trimmed.strip_prefix("uri:") {
+                Ia5String::new(rest)
+                    .map(GeneralName::UniformResourceIdentifier)
+                    .map_err(|_| ConfigError::CertError(format!("invalid SAN URI '{rest}'")))
+            } else {
+                Err(ConfigError::CertError(format!(
+                    "invalid san '{trimmed}' (expected 'email:...', 'dns:...', or 'uri:...')"
+                )))
+            }
+        })
+        .collect()
+}
+
+fn sign_slot_certificate<P: Profile>(
+    builder: x509_cert::builder::CertificateBuilder<P>,
+    signing_key: &SlotKey,
+) -> Result<x509_cert::Certificate, ConfigError> {
+    let err_map = |e| ConfigError::CertError(format!("failed to sign certificate: {e:?}"));
+    match signing_key {
+        SlotKey::P256(sk) => builder
+            .build::<ecdsa::SigningKey<p256::NistP256>, ecdsa::der::Signature<p256::NistP256>>(
+                &ecdsa::SigningKey::from(sk),
+            )
+            .map_err(err_map),
+        SlotKey::P384(sk) => builder
+            .build::<ecdsa::SigningKey<p384::NistP384>, ecdsa::der::Signature<p384::NistP384>>(
+                &ecdsa::SigningKey::from(sk),
+            )
+            .map_err(err_map),
+        SlotKey::P521(sk) => builder
+            .build::<ecdsa::SigningKey<p521::NistP521>, ecdsa::der::Signature<p521::NistP521>>(
+                &ecdsa::SigningKey::from(sk),
+            )
+            .map_err(err_map),
+        SlotKey::Rsa(sk) => builder
+            .build::<rsa::pkcs1v15::SigningKey<sha2::Sha256>, rsa::pkcs1v15::Signature>(
+                &rsa::pkcs1v15::SigningKey::new(sk.clone()),
+            )
+            .map_err(err_map),
+        SlotKey::Ed25519(sk) => builder
+            .build::<ed25519_dalek::SigningKey, ed25519_dalek::Signature>(sk)
+            .map_err(err_map),
+        SlotKey::X25519(_) => Err(ConfigError::CertError(
+            "X25519 keys cannot sign certificates; specify issuer_slot or import a certificate"
+                .to_owned(),
+        )),
+    }
+}
+
+fn build_slot_certificate(
+    slot: Slot,
+    subject_key: &SlotKey,
+    signing_key: &SlotKey,
+    issuer_name: Option<Name>,
+    cfg: &CertGenConfig,
+) -> Result<x509_cert::Certificate, ConfigError> {
+    let default_subject = format!("CN=PIV {:02X}", slot.into_u8());
+    let subject_str = cfg.subject.as_deref().unwrap_or(&default_subject);
+    let subject = Name::from_str(subject_str)
+        .map_err(|e| ConfigError::CertError(format!("invalid subject '{subject_str}': {e}")))?;
+    let issuer = issuer_name.unwrap_or_else(|| subject.clone());
+
+    let validity_days = cfg.validity_days.unwrap_or(3650);
+    if validity_days == 0 {
+        return Err(ConfigError::CertError(
+            "validity_days must be at least 1".to_owned(),
+        ));
+    }
+    let validity = Validity::from_now(std::time::Duration::from_hours(
+        validity_days.saturating_mul(24),
+    ))
+    .map_err(|e| ConfigError::CertError(format!("invalid validity_days: {e}")))?;
+
+    let serial = match cfg.serial {
+        Some(0) => {
+            return Err(ConfigError::CertError(
+                "certificate serial must be positive".to_owned(),
+            ));
+        }
+        Some(val) => SerialNumber::new(&val.to_be_bytes())
+            .map_err(|e| ConfigError::CertError(format!("invalid serial: {e}")))?,
+        None => SerialNumber::generate(&mut rand::rng()),
+    };
+
+    let spki = subject_key
+        .to_spki()
+        .ok_or_else(|| ConfigError::CertError("failed to encode slot public key".to_owned()))?;
+
+    let key_usage = match &cfg.key_usage {
+        Some(values) => parse_key_usage_flags(values)?,
+        None => Some(default_slot_key_usage(slot, subject_key)),
+    };
+    let extended_key_usage = match &cfg.extended_key_usage {
+        Some(values) => parse_extended_key_usage(values)?,
+        None => Vec::new(),
+    };
+    let san = match &cfg.san {
+        Some(values) => parse_san_entries(values)?,
+        None => Vec::new(),
+    };
+
+    let profile = SlotCertProfile {
+        issuer,
+        subject,
+        is_ca: cfg.is_ca.unwrap_or(false),
+        key_usage,
+        extended_key_usage,
+        san,
+    };
+
+    let builder = x509_cert::builder::CertificateBuilder::new(profile, serial, validity, spki)
+        .map_err(|e| ConfigError::CertError(format!("failed to build certificate: {e:?}")))?;
+    sign_slot_certificate(builder, signing_key)
+}
+
+fn ensure_generated_slot_cert(
+    slot: Slot,
+    visiting: &mut BTreeSet<u8>,
+    pending: &BTreeMap<u8, &CertGenConfig>,
+    parsed_certs: &mut BTreeMap<u8, x509_cert::Certificate>,
+    applet: &mut PivApplet,
+) -> Result<(), ConfigError> {
+    let slot_id = slot.into_u8();
+    if parsed_certs.contains_key(&slot_id) {
+        return Ok(());
+    }
+    if !visiting.insert(slot_id) {
+        return Err(ConfigError::CertError(format!(
+            "cyclic issuer_slot reference involving slot {slot_id:02X}",
+        )));
+    }
+
+    let cfg = pending[&slot_id];
+    let (signing_slot, issuer_name) = if let Some(issuer_id) = &cfg.issuer_slot {
+        let issuer_slot = Slot::from_str(issuer_id)?;
+        let issuer_u8 = issuer_slot.into_u8();
+        if pending.contains_key(&issuer_u8) {
+            ensure_generated_slot_cert(issuer_slot, visiting, pending, parsed_certs, applet)?;
+        }
+        let issuer_dn = parsed_certs.get(&issuer_u8).map_or_else(
+            || Name::from_str(&format!("CN=PIV {issuer_u8:02X}")).expect("valid default issuer DN"),
+            |c| c.tbs_certificate().subject().clone(),
+        );
+        (issuer_slot, Some(issuer_dn))
+    } else {
+        (slot, None)
+    };
+
+    let subject_key = applet.slots[slot].key.as_ref().ok_or_else(|| {
+        ConfigError::CertError(format!(
+            "cannot generate certificate for slot {slot_id:02X} without a configured key",
+        ))
+    })?;
+    let signing_key = applet.slots[signing_slot].key.as_ref().ok_or_else(|| {
+        ConfigError::CertError(format!(
+            "issuer_slot {:02X} has no configured key",
+            signing_slot.into_u8()
+        ))
+    })?;
+
+    let cert = build_slot_certificate(slot, subject_key, signing_key, issuer_name, cfg)?;
+    let cert_bytes = encode_piv_cert_object(&cert)?;
+    applet.slots[slot].cert = Some(cert_bytes);
+    parsed_certs.insert(slot_id, cert);
+    visiting.remove(&slot_id);
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -545,6 +958,9 @@ impl PivApplet {
         }
 
         // Configure Slots
+        let mut parsed_certs = BTreeMap::new();
+        let mut pending_cert_gens = BTreeMap::new();
+
         for (slot_id, slot_cfg) in &config.slots {
             let slot = Slot::from_str(slot_id)?;
             let slot_ref = &mut applet.slots[slot];
@@ -563,10 +979,33 @@ impl PivApplet {
             if let Some(origin) = &slot_cfg.origin {
                 slot_ref.origin = parse_key_origin(origin)?;
             }
-            if let Some(cert_pem) = &slot_cfg.cert {
-                let cert_bytes = parse_pem_cert_object(cert_pem)?;
-                slot_ref.cert = Some(cert_bytes);
+            match &slot_cfg.cert {
+                Some(SlotCertConfig::Pem(cert_pem)) => {
+                    let cert = parse_pem_cert(cert_pem)?;
+                    let cert_bytes = encode_piv_cert_object(&cert)?;
+                    slot_ref.cert = Some(cert_bytes);
+                    parsed_certs.insert(slot.into_u8(), cert);
+                }
+                Some(SlotCertConfig::Generate(gen_cfg)) => {
+                    pending_cert_gens.insert(slot.into_u8(), gen_cfg);
+                }
+                None => {}
             }
+        }
+
+        let mut visiting = BTreeSet::new();
+        let slots_to_generate: Vec<Slot> = pending_cert_gens
+            .keys()
+            .filter_map(|&id| Slot::from_u8(id))
+            .collect();
+        for slot in slots_to_generate {
+            ensure_generated_slot_cert(
+                slot,
+                &mut visiting,
+                &pending_cert_gens,
+                &mut parsed_certs,
+                &mut applet,
+            )?;
         }
 
         Ok(applet)
@@ -864,5 +1303,206 @@ key = """
         let slot_9e = &applet.slots[Slot::CardAuthentication];
         assert_eq!(slot_9e.origin, KeyOrigin::Imported);
         assert_eq!(slot_9e.key.as_ref().unwrap().alg(), KeyAlg::X25519);
+    }
+
+    fn decode_slot_x509(applet: &PivApplet, slot: Slot) -> x509_cert::Certificate {
+        let raw = applet.slots[slot]
+            .cert
+            .as_deref()
+            .expect("slot has certificate");
+        let cert_data = <CertificateData as sftcrd_tlv::Decode>::decode_tlv(raw)
+            .expect("valid PIV CertificateData TLV");
+        x509_cert::Certificate::from_der(cert_data.cert).expect("valid DER X.509 certificate")
+    }
+
+    #[test]
+    fn generate_slot_certificates_from_toml() {
+        let toml = r#"
+[piv.slots.9a]
+key = "p256"
+[piv.slots.9a.cert]
+subject = "CN=Auth 9A,O=sftcrd"
+validity_days = 365
+serial = 42
+key_usage = ["digital_signature", "key_encipherment"]
+extended_key_usage = ["client_auth", "smartcard_logon"]
+san = ["email:alice@example.com", "dns:workstation.local"]
+is_ca = false
+
+[piv.slots.9c]
+key = "p384"
+[piv.slots.9c.cert]
+subject = "CN=Sign 9C"
+
+[piv.slots.9d]
+key = "p521"
+[piv.slots.9d.cert]
+subject = "CN=Decrypt 9D"
+
+[piv.slots.9e]
+key = "ed25519"
+[piv.slots.9e.cert]
+
+[piv.slots.82]
+key = "rsa2048"
+[piv.slots.82.cert]
+subject = "CN=Retired 82"
+"#;
+
+        let applet = PivApplet::from_toml_str(toml).expect("generates slot certificates");
+
+        let cert_9a = decode_slot_x509(&applet, Slot::Authentication);
+        assert_eq!(
+            cert_9a.tbs_certificate().subject().to_string(),
+            "CN=Auth 9A,O=sftcrd"
+        );
+        assert_eq!(
+            cert_9a.tbs_certificate().issuer().to_string(),
+            "CN=Auth 9A,O=sftcrd"
+        );
+        assert_eq!(cert_9a.tbs_certificate().serial_number().as_bytes(), &[42]);
+        let exts = cert_9a
+            .tbs_certificate()
+            .extensions()
+            .expect("9A has extensions");
+        assert!(
+            exts.iter()
+                .any(|e| e.extn_id == ObjectIdentifier::new_unwrap("2.5.29.19"))
+        );
+        assert!(
+            exts.iter()
+                .any(|e| e.extn_id == ObjectIdentifier::new_unwrap("2.5.29.15"))
+        );
+        assert!(
+            exts.iter()
+                .any(|e| e.extn_id == ObjectIdentifier::new_unwrap("2.5.29.37"))
+        );
+        assert!(
+            exts.iter()
+                .any(|e| e.extn_id == ObjectIdentifier::new_unwrap("2.5.29.17"))
+        );
+
+        let cert_9c = decode_slot_x509(&applet, Slot::Signature);
+        assert_eq!(
+            cert_9c.tbs_certificate().subject().to_string(),
+            "CN=Sign 9C"
+        );
+
+        let cert_9d = decode_slot_x509(&applet, Slot::KeyManagement);
+        assert_eq!(
+            cert_9d.tbs_certificate().subject().to_string(),
+            "CN=Decrypt 9D"
+        );
+
+        let cert_9e = decode_slot_x509(&applet, Slot::CardAuthentication);
+        assert_eq!(cert_9e.tbs_certificate().subject().to_string(), "CN=PIV 9E");
+
+        let cert_82 = decode_slot_x509(&applet, Slot::retired(1).unwrap());
+        assert_eq!(
+            cert_82.tbs_certificate().subject().to_string(),
+            "CN=Retired 82"
+        );
+    }
+
+    #[test]
+    fn generate_slot_certificate_with_issuer_slot() {
+        let toml = r#"
+[piv.slots.9a]
+key = "p256"
+[piv.slots.9a.cert]
+subject = "CN=Leaf 9A"
+issuer_slot = "82"
+
+[piv.slots.9d]
+key = "x25519"
+[piv.slots.9d.cert]
+subject = "CN=X25519 9D"
+issuer_slot = "82"
+
+[piv.slots.82]
+key = "p256"
+[piv.slots.82.cert]
+subject = "CN=Local PIV CA"
+is_ca = true
+key_usage = ["key_cert_sign", "crl_sign"]
+"#;
+
+        let applet = PivApplet::from_toml_str(toml).expect("generates CA-signed slot certs");
+        let ca_cert = decode_slot_x509(&applet, Slot::retired(1).unwrap());
+        let leaf_cert = decode_slot_x509(&applet, Slot::Authentication);
+        let x25519_cert = decode_slot_x509(&applet, Slot::KeyManagement);
+
+        assert_eq!(
+            leaf_cert.tbs_certificate().issuer(),
+            ca_cert.tbs_certificate().subject()
+        );
+        assert_eq!(
+            x25519_cert.tbs_certificate().issuer(),
+            ca_cert.tbs_certificate().subject()
+        );
+    }
+
+    #[test]
+    fn slot_cert_config_custom_deserialize_and_validation_errors() {
+        // Unknown field inside [piv.slots.9a.cert] reports the exact field name.
+        let unknown_field = r#"
+[piv.slots.9a]
+key = "p256"
+[piv.slots.9a.cert]
+subject = "CN=Test"
+bogus_option = true
+"#;
+        let err = PivApplet::from_toml_str(unknown_field)
+            .err()
+            .expect("expected error for unknown field");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("bogus_option"),
+            "expected field-specific error, got: {msg}"
+        );
+
+        // Wrong type for `cert` reports the custom visitor expecting message.
+        let wrong_type = r#"
+[piv.slots.9a]
+key = "p256"
+cert = 12345
+"#;
+        let err = PivApplet::from_toml_str(wrong_type)
+            .err()
+            .expect("expected error for wrong cert type");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("PEM-encoded certificate string or a certificate generation table"),
+            "expected custom visitor message, got: {msg}"
+        );
+
+        // X25519 cannot self-sign.
+        let x25519_self = r#"
+[piv.slots.9d]
+key = "x25519"
+[piv.slots.9d.cert]
+subject = "CN=Self X25519"
+"#;
+        let err = PivApplet::from_toml_str(x25519_self)
+            .err()
+            .expect("expected error for self-signed x25519");
+        assert!(err.to_string().contains("X25519"));
+
+        // Cyclic issuer_slot is rejected.
+        let cyclic = r#"
+[piv.slots.9a]
+key = "p256"
+[piv.slots.9a.cert]
+issuer_slot = "9c"
+
+[piv.slots.9c]
+key = "p256"
+[piv.slots.9c.cert]
+issuer_slot = "9a"
+"#;
+        let err = PivApplet::from_toml_str(cyclic)
+            .err()
+            .expect("expected error for cyclic issuer_slot");
+        assert!(err.to_string().contains("cyclic issuer_slot"));
     }
 }
