@@ -499,19 +499,15 @@ where
     ecdsa::SigningKey<C>: PrehashSigner<ecdsa::Signature<C>>,
 {
     let field_len = size_of::<elliptic_curve::FieldBytes<C>>();
-    let padded;
-    let prehash = if allow_64_byte_p521 && digest.len() == 64 && field_len == 66 {
-        padded = [&[0x00, 0x00], digest].concat();
-        padded.as_slice()
-    } else if digest.len() == field_len {
-        digest
-    } else {
+    let valid_len =
+        digest.len() == field_len || (allow_64_byte_p521 && digest.len() == 64 && field_len == 66);
+    if !valid_len {
         return Err(KeyError::InvalidLength);
-    };
+    }
 
     let signing_key = ecdsa::SigningKey::<C>::from(secret);
     signing_key
-        .sign_prehash(prehash)
+        .sign_prehash(digest)
         .map_err(|_| KeyError::InvalidData)
 }
 
@@ -676,10 +672,9 @@ mod tests {
             .sign(&sha512, RsaSignMode::Pkcs1v15, EcdsaFormat::Raw)
             .unwrap();
         assert_eq!(sig64.len(), 132);
-        let padded = [&[0x00, 0x00], sha512.as_slice()].concat();
         p521::ecdsa::VerifyingKey::from(secret.public_key())
             .verify_prehash(
-                &padded,
+                &sha512,
                 &p521::ecdsa::Signature::from_slice(&sig64).unwrap(),
             )
             .unwrap();
