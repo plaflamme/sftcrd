@@ -47,15 +47,18 @@ fn decode_ecdh_point(data: &[u8]) -> Result<&[u8], Status> {
 }
 
 fn sign_pgp(key: &SlotKey, data: &[u8]) -> Result<Vec<u8>, KeyError> {
-    let field_len = match key {
+    let target_len = match key {
         SlotKey::P256(_) => Some(32),
         SlotKey::P384(_) => Some(48),
-        SlotKey::P521(_) => Some(66),
+        // P-521 field width is 66 bytes (521 bits); ecdsa's `bits2int` right-shifts
+        // 66-byte inputs by 7 bits, so shorter hashes (e.g. SHA-256 / SHA-512) must
+        // be padded to at most 64 bytes rather than 66.
+        SlotKey::P521(_) => Some(64),
         _ => None,
     };
     // OpenPGP Card v3.4 allows signing hashes shorter than the ECDSA curve
     // field size (e.g. SHA-256 with P-384/P-521) by left-padding with zeros.
-    if let Some(len) = field_len
+    if let Some(len) = target_len
         && !data.is_empty()
         && data.len() < len
     {
