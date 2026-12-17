@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.3](https://github.com/plaflamme/sftcrd/compare/v0.2.2...v0.2.3) - 2026-12-17
+
+### Fixed
+
+- *(key,pgp)* avoid left-padding P-521 digests to 66 bytes for ecdsa 0.17.1
+
+### Other
+
+- update Cargo.lock dependencies
+
 ## [0.2.2](https://github.com/plaflamme/sftcrd/compare/v0.2.1...v0.2.2) - 2026-12-16
 
 ### Added
