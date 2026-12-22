@@ -10,6 +10,7 @@
   - Standard slots (`9A`, `9C`, `9D`, `9E`) and 20 retired key-management slots (`82`–`95`)
   - `9B` management key (`3DES`, `AES-128`, `AES-192`, `AES-256`) and `F9` key attestation
   - Application PIN/PUK, CHUID, PIN-protected data, and Yubico extensions (`GetVersion`, `GetSerial`, `GetMetadata`, `ImportAsymmetricKey`, `MoveKey`, `SetManagementKey`, `SetPinRetries`, `Reset`, `Attest`)
+  - Cardholder Iris Images (`5F C1 21`, PIN-protected read) and PIV application data objects (`5F A1 00`–`5F A1 FF`, arbitrary opaque data written with the management key and readable without PIN)
 - **OpenPGP Card v3.4 Applet**:
   - Signature (`sign`), decryption (`decrypt`), and authentication (`aut`) slots
   - `PW1` (user), `RC` (resetting code), and `PW3` (admin) PINs with retry counters
