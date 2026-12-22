@@ -1,14 +1,16 @@
 //! GET DATA (0xCB) and PUT DATA (0xDB): the card's data objects — the 24
-//! slot certificates plus the CHUID, the PIN-protected data object and the
-//! Yubico admin object — stored opaquely as the raw value of their `53`
+//! slot certificates plus the CHUID (`5F C1 02`), the PIN-protected data
+//! object (`5F C1 09`), the Cardholder Iris Images (`5F C1 21`), the Yubico
+//! admin object (`5F FF 00`), and the PIV application data objects
+//! (`5F A1 00`..=`5F A1 FF`) — stored opaquely as the raw value of their `53`
 //! template and served back verbatim.
 //!
-//! A slot certificate lives on the slot itself ([`Slot::cert`]), so the
-//! certificate objects are per-slot state while the three non-slot objects
-//! live in [`PivData`]. Both are opaque: the applet neither parses nor
-//! rewrites a value, so a certificate written with the host's
-//! [`keyroost_piv::encode_certificate`] (DER or gzip, `CertInfo` `0x00`/`0x01`)
-//! reads back byte-identical.
+//! A slot certificate lives on the slot itself (`Slot::cert`), so the
+//! certificate objects are per-slot state while the non-slot objects live in
+//! [`PivData`]. Both are opaque: the applet neither parses nor rewrites a
+//! value, so a certificate written with the host's
+//! `encode_certificate` (DER or gzip, `CertInfo` `0x00`/`0x01`) reads back
+//! byte-identical.
 
 use crate::{
     PivApplet, Response,
@@ -28,9 +30,11 @@ const OBJECT_ADMIN_DATA: [u8; 3] = [0x5F, 0xFF, 0x00];
 const ATTESTATION_OBJECT_TAG: [u8; 3] = [0x5F, 0xFF, 0x01];
 
 /// The non-slot data objects: the CHUID (`5F C1 02`), the PIN-protected
-/// data object (`5F C1 09`), the Cardholder Iris Images (`5F C1 21`), and
-/// the Yubico admin object (`5F FF 00`), each stored opaquely as the value
-/// of its `53` template, `None` until first written.
+/// data object (`5F C1 09`), the Cardholder Iris Images (`5F C1 21`), the
+/// Yubico admin object (`5F FF 00`), and PIV application data objects
+/// (`5F A1 00`..=`5F A1 FF`), each stored opaquely as the value of its `53`
+/// template and absent until first written (or after being cleared with an
+/// empty `53 00` value).
 #[derive(Default)]
 pub struct PivData {
     /// The CHUID (card holder unique identifier), `None` at the factory.
@@ -120,19 +124,21 @@ impl PivApplet {
 
     /// Store `value` under the object `tag`: the slot's certificate for a
     /// slot tag, the `F9` attestation certificate for `5F FF 01`, the
-    /// corresponding [`PivData`] object otherwise. Returns whether the tag
-    /// names a known object.
+    /// corresponding [`PivData`] object otherwise. An empty `value` clears the
+    /// stored entry for all objects except `5F FF 01` (which validates X.509
+    /// DER). Returns whether the tag names a known object.
     fn store_data_object(
         &mut self,
         selector: Selector,
         value: &[u8],
     ) -> Result<(), iso7816::Status> {
+        let non_empty = || (!value.is_empty()).then(|| Vec::from(value));
         match selector {
-            Selector::Chuid => self.data.chuid = Some(Vec::from(value)),
-            Selector::PinData => self.data.pin_protected = Some(Vec::from(value)),
-            Selector::IrisImages => self.data.iris_images = Some(Vec::from(value)),
-            Selector::AdminData => self.data.admin_data = Some(Vec::from(value)),
-            Selector::Slot(slot) => self.slots[slot].cert = Some(Vec::from(value)),
+            Selector::Chuid => self.data.chuid = non_empty(),
+            Selector::PinData => self.data.pin_protected = non_empty(),
+            Selector::IrisImages => self.data.iris_images = non_empty(),
+            Selector::AdminData => self.data.admin_data = non_empty(),
+            Selector::Slot(slot) => self.slots[slot].cert = non_empty(),
             Selector::AttestationCert => {
                 self.attestation.cert = Some(
                     x509_cert::Certificate::from_der(value)
@@ -140,7 +146,11 @@ impl PivApplet {
                 );
             }
             Selector::AppData(id) => {
-                self.data.app_data.insert(id, Vec::from(value));
+                if value.is_empty() {
+                    self.data.app_data.remove(&id);
+                } else {
+                    self.data.app_data.insert(id, Vec::from(value));
+                }
             }
         }
         Ok(())
@@ -693,5 +703,52 @@ mod tests {
         assert_eq!(read_first.status(), Status::Success);
         let sign_fail = applet.process(&general_auth_sign(KeyAlg::EccP256.id(), 0x9C, &digest));
         assert_eq!(sign_fail.status(), Status::SecurityStatusNotSatisfied);
+    }
+
+    /// Writing an empty `53 00` value via PUT DATA clears the stored entry
+    /// for app data objects, slot certificates, and non-slot objects so a
+    /// subsequent GET DATA answers `6A82` (`NotFound`).
+    #[test]
+    fn put_data_empty_clears_stored_objects() {
+        let mut applet = PivApplet::new();
+        let (_step2, _challenge) = mgmt_handshake(&mut applet);
+        assert_eq!(
+            applet
+                .process(&verify_pin(b"123456").expect("valid PIN"))
+                .status(),
+            Status::Success
+        );
+
+        let tags = [
+            OBJECT_CHUID,
+            OBJECT_PIN_PROTECTED_DATA,
+            OBJECT_IRIS_IMAGES,
+            OBJECT_ADMIN_DATA,
+            slot_cert_tag(0),
+            [0x5F, 0xA1, 0x9A],
+        ];
+
+        for tag in tags {
+            assert_eq!(
+                applet.process(&put_data(&tag, &[0xDE, 0xAD])).status(),
+                Status::Success,
+                "PUT non-empty {tag:02X?}"
+            );
+            assert_eq!(
+                applet.process(&get_data(&tag)).status(),
+                Status::Success,
+                "GET written {tag:02X?}"
+            );
+            assert_eq!(
+                applet.process(&put_data(&tag, &[])).status(),
+                Status::Success,
+                "PUT empty {tag:02X?}"
+            );
+            assert_eq!(
+                applet.process(&get_data(&tag)).status(),
+                Status::NotFound,
+                "GET cleared {tag:02X?}"
+            );
+        }
     }
 }
