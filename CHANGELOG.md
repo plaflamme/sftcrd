@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.4](https://github.com/plaflamme/sftcrd/compare/v0.2.3...v0.2.4) - 2026-12-22
+
+### Added
+
+- *(piv)* support configuring data objects via [piv.data]
+
+### Fixed
+
+- *(piv)* clear stored data objects on empty PUT DATA
+
+### Other
+
+- update Cargo.lock dependencies
+
 ## [0.2.3](https://github.com/plaflamme/sftcrd/compare/v0.2.2...v0.2.3) - 2026-12-17
 
 ### Fixed
