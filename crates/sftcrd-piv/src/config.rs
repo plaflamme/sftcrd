@@ -52,6 +52,8 @@ pub enum ConfigError {
     KeyError(String),
     /// An invalid certificate.
     CertError(String),
+    /// An invalid data object tag or value.
+    InvalidDataObject(String),
 }
 
 impl fmt::Display for ConfigError {
@@ -66,6 +68,7 @@ impl fmt::Display for ConfigError {
             ConfigError::PemError(s) => write!(f, "PEM decode error: {s}"),
             ConfigError::KeyError(s) => write!(f, "key error: {s}"),
             ConfigError::CertError(s) => write!(f, "certificate error: {s}"),
+            ConfigError::InvalidDataObject(s) => write!(f, "invalid data object: {s}"),
         }
     }
 }
@@ -104,6 +107,32 @@ pub struct PivConfig {
     #[serde(default)]
     #[toml_example(default = "9a", nesting)]
     pub slots: BTreeMap<String, SlotConfig>,
+    /// Non-slot PIV data objects mapped by 3-byte hex tag (e.g. `"5fa19a"`, `"5fc121"`),
+    /// with hex-encoded raw `0x53` template values.
+    ///
+    /// Supports CHUID (`5fc102`), PIN-protected data (`5fc109`), Cardholder Iris Images
+    /// (`5fc121`), Yubico admin data (`5fff00`), and application data objects
+    /// (`5fa100`–`5fa1ff`). Slot certificates (`5fc105`, etc.) and the attestation
+    /// certificate (`5fff01`) must be configured via `[piv.slots.<slot>.cert]` and
+    /// `[piv.attestation]`.
+    #[serde(default)]
+    #[toml_example(nesting)]
+    pub data: PivDataConfig,
+}
+
+/// Map of non-slot PIV data object tags (3-byte hex) to hex-encoded values.
+#[derive(Debug, Deserialize, Default, Clone)]
+#[serde(transparent)]
+pub struct PivDataConfig(pub BTreeMap<String, String>);
+
+impl TomlExample for PivDataConfig {
+    fn toml_example() -> String {
+        Self::toml_example_with_prefix("", ("", ""), "")
+    }
+
+    fn toml_example_with_prefix(_label: &str, _label_format: (&str, &str), prefix: &str) -> String {
+        format!("{prefix}[piv.data]\n{prefix}\"5fa19a\" = \"deadbeef\"\n")
+    }
 }
 
 /// Configuration for a PIN or PUK.
@@ -873,6 +902,46 @@ pub(crate) fn parse_mgmt_key(
     Ok((alg, key_bytes))
 }
 
+/// Parse a `[piv.data]` entry (3-byte hex object tag and hex-encoded value).
+fn parse_data_object(
+    tag_str: &str,
+    value_hex: &str,
+) -> Result<(crate::data::Selector, Vec<u8>), ConfigError> {
+    let trimmed = tag_str.trim();
+    let tag_no_prefix = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    let clean_tag = tag_no_prefix.replace([' ', '-', ':'], "");
+    let tag_bytes = hex::decode(&clean_tag)
+        .map_err(|e| ConfigError::InvalidDataObject(format!("invalid tag hex '{tag_str}': {e}")))?;
+
+    let selector =
+        <crate::data::Selector as DecodeValue<'_>>::decode_bytes(&tag_bytes).map_err(|_| {
+            ConfigError::InvalidDataObject(format!("unsupported data object tag '{tag_str}'"))
+        })?;
+    match selector {
+        crate::data::Selector::Slot(_) => {
+            return Err(ConfigError::InvalidDataObject(format!(
+                "slot certificate tag '{tag_str}' must be configured via [piv.slots.<slot>.cert]"
+            )));
+        }
+        crate::data::Selector::AttestationCert => {
+            return Err(ConfigError::InvalidDataObject(format!(
+                "attestation certificate tag '{tag_str}' must be configured via [piv.attestation]"
+            )));
+        }
+        _ => {}
+    }
+
+    let clean_val = value_hex.trim().replace([' ', '-', ':'], "");
+    let value_bytes = hex::decode(&clean_val).map_err(|e| {
+        ConfigError::InvalidDataObject(format!("invalid value hex for tag '{tag_str}': {e}"))
+    })?;
+
+    Ok((selector, value_bytes))
+}
+
 impl PivApplet {
     /// Create a [`PivApplet`] initialized from a [`Figment`] configuration provider.
     ///
@@ -1006,6 +1075,18 @@ impl PivApplet {
                 &mut parsed_certs,
                 &mut applet,
             )?;
+        }
+
+        // Configure non-slot data objects
+        for (tag_str, value_hex) in &config.data.0 {
+            let (selector, value_bytes) = parse_data_object(tag_str, value_hex)?;
+            applet
+                .store_data_object(selector, &value_bytes)
+                .map_err(|sw| {
+                    ConfigError::InvalidDataObject(format!(
+                        "failed to store data object '{tag_str}': {sw:?}"
+                    ))
+                })?;
         }
 
         Ok(applet)
@@ -1504,5 +1585,102 @@ issuer_slot = "9a"
             .err()
             .expect("expected error for cyclic issuer_slot");
         assert!(err.to_string().contains("cyclic issuer_slot"));
+    }
+
+    #[test]
+    fn configure_piv_data_objects_from_toml() {
+        let toml = r#"
+[piv.data]
+"5fa19a" = "dead beef"
+"0x5FA100" = "01:02:03:04"
+"5fc102" = "aa-bb-cc"
+"5fc109" = "112233"
+"5fc121" = "e122c120"
+"5fff00" = "feedface"
+"5fa1ff" = ""
+"#;
+        let mut applet = PivApplet::from_toml_str(toml).expect("loads [piv.data]");
+
+        // Public objects read back byte-identically without PIN.
+        for (tag, expected) in [
+            ([0x5F, 0xA1, 0x9A], &[0xDE, 0xAD, 0xBE, 0xEF][..]),
+            ([0x5F, 0xA1, 0x00], &[0x01, 0x02, 0x03, 0x04][..]),
+            ([0x5F, 0xC1, 0x02], &[0xAA, 0xBB, 0xCC][..]),
+            ([0x5F, 0xFF, 0x00], &[0xFE, 0xED, 0xFA, 0xCE][..]),
+        ] {
+            let r = applet.process(&keyroost_piv::get_data(&tag));
+            assert_eq!(r.status(), iso7816::Status::Success, "GET {tag:02X?}");
+            let inner = keyroost_piv::unwrap_data_object(r.data()).expect("53 template");
+            assert_eq!(inner, expected);
+        }
+
+        // Empty value leaves entry absent (6A82).
+        let r = applet.process(&keyroost_piv::get_data(&[0x5F, 0xA1, 0xFF]));
+        assert_eq!(r.status(), iso7816::Status::NotFound);
+
+        // PIN-protected objects still require PIN verification.
+        for tag in [[0x5F, 0xC1, 0x09], [0x5F, 0xC1, 0x21]] {
+            let r = applet.process(&keyroost_piv::get_data(&tag));
+            assert_eq!(r.status(), iso7816::Status::SecurityStatusNotSatisfied);
+        }
+        assert_eq!(
+            applet
+                .process(&keyroost_piv::verify_pin(b"123456").expect("valid PIN"))
+                .status(),
+            iso7816::Status::Success
+        );
+        for (tag, expected) in [
+            ([0x5F, 0xC1, 0x09], &[0x11, 0x22, 0x33][..]),
+            ([0x5F, 0xC1, 0x21], &[0xE1, 0x22, 0xC1, 0x20][..]),
+        ] {
+            let r = applet.process(&keyroost_piv::get_data(&tag));
+            assert_eq!(r.status(), iso7816::Status::Success);
+            let inner = keyroost_piv::unwrap_data_object(r.data()).expect("53 template");
+            assert_eq!(inner, expected);
+        }
+    }
+
+    #[test]
+    fn piv_data_config_rejects_invalid_entries() {
+        for (label, toml, needle) in [
+            (
+                "unknown tag",
+                "[piv.data]\n\"5fc199\" = \"aa\"",
+                "unsupported data object tag",
+            ),
+            (
+                "wrong tag length",
+                "[piv.data]\n\"5fa1\" = \"aa\"",
+                "unsupported data object tag",
+            ),
+            (
+                "slot cert tag",
+                "[piv.data]\n\"5fc105\" = \"aa\"",
+                "[piv.slots.<slot>.cert]",
+            ),
+            (
+                "attestation cert tag",
+                "[piv.data]\n\"5fff01\" = \"aa\"",
+                "[piv.attestation]",
+            ),
+            (
+                "invalid value hex",
+                "[piv.data]\n\"5fa19a\" = \"zz\"",
+                "invalid value hex",
+            ),
+            (
+                "invalid tag hex",
+                "[piv.data]\n\"nothex\" = \"aa\"",
+                "invalid tag hex",
+            ),
+        ] {
+            let err = PivApplet::from_toml_str(toml)
+                .err()
+                .unwrap_or_else(|| panic!("expected error for {label}"));
+            assert!(
+                err.to_string().contains(needle),
+                "{label}: expected '{needle}' in '{err}'"
+            );
+        }
     }
 }

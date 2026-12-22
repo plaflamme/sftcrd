@@ -127,7 +127,7 @@ impl PivApplet {
     /// corresponding [`PivData`] object otherwise. An empty `value` clears the
     /// stored entry for all objects except `5F FF 01` (which validates X.509
     /// DER). Returns whether the tag names a known object.
-    fn store_data_object(
+    pub(crate) fn store_data_object(
         &mut self,
         selector: Selector,
         value: &[u8],
@@ -158,7 +158,7 @@ impl PivApplet {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Selector {
+pub(crate) enum Selector {
     Chuid,
     PinData,
     IrisImages,
