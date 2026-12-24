@@ -55,6 +55,16 @@ jobs:
           name: release-artifacts-${{ matrix.system }}
           path: dist/*
           if-no-files-found: error
+      - name: Pin main outputs in Cachix
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          CACHIX_AUTH_TOKEN: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+        run: |
+          set -Eeu
+          system="${{ matrix.system }}"
+          out=$(nix build -L --no-link --print-out-paths ".#cache-roots")
+          cachix push sftcrd "${out}"
+          cachix pin sftcrd "main-${system}" "${out}" --keep-revisions 1
 
   release-smoke:
     needs:
