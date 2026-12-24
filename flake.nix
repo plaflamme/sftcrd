@@ -119,6 +119,19 @@
                   rustdoc
                   ;
               };
+              cache-roots = pkgs.linkFarm "sftcrd-cache-roots" (
+                [
+                  {
+                    name = "cargo-artifacts";
+                    path = sftcrd.cargoArtifacts;
+                  }
+                ]
+                ++ pkgs.lib.mapAttrsToList (name: path: { inherit name path; }) (
+                  pkgs.lib.filterAttrs (
+                    name: _: name != "cache-roots" && !(pkgs.lib.hasPrefix "e2e-" name)
+                  ) config.checks
+                )
+              );
             }
             // releasePackages;
 
@@ -134,7 +147,12 @@
                   self = inputs.self;
                 };
               in
-              { } // (import ./nix/checks ctx) // (removeAttrs config.packages [ "default" ]);
+              { }
+              // (import ./nix/checks ctx)
+              // (removeAttrs config.packages [
+                "default"
+                "cache-roots"
+              ]);
 
             apps = import ./nix/apps (
               psArgs
