@@ -218,9 +218,9 @@ dependencies = [
 
 [[package]]
 name = "cipher"
-version = "0.5.2"
+version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
+checksum = "45b4c992923b8e9b6bbf40cbc26a6e531c07c128d8baf2ec9ff67fddbfaf88b5"
 dependencies = [
  "crypto-common",
  "inout",
@@ -705,9 +705,9 @@ dependencies = [
 
 [[package]]
 name = "keyroost-openpgp"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecb62a65dc3f15d4722b513d1bc724625914b53ce7f02c6b8d0417471b9699be"
+checksum = "a5fb6acd04d66f96de5ece295828a50c9cf1da6feb85dbdfeb63a3997a68680e"
 dependencies = [
  "keyroost-proto",
  "zeroize",
@@ -715,9 +715,9 @@ dependencies = [
 
 [[package]]
 name = "keyroost-piv"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c3a62b9150152f4b3516cd7f52101efc6939acd070d61efb756fce30fbee579"
+checksum = "72e18936364749fa46f650fe5e9f37f01d9a14bb66b8e48b094cf30d6caedb5a"
 dependencies = [
  "keyroost-proto",
  "zeroize",
@@ -725,9 +725,9 @@ dependencies = [
 
 [[package]]
 name = "keyroost-proto"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5545ffb7182a955454e0274adc288067124635c8c199bb9f4889cecc9400a942"
+checksum = "dbf03008cc5c8fe838615b805b5f4439f92675e8bbc773e3427a7f740271725d"
 
 [[package]]
 name = "lazy_static"
